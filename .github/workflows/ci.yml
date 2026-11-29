@@ -15,6 +15,12 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+      - name: Show which dd is installed
+        run: |
+          readlink -f "$(command -v dd)"
+          dd --version | head -1 || true
+          ls -l /usr/bin/gnudd /usr/lib/cargo/bin/coreutils/dd /usr/bin/*dd 2>/dev/null || true
+          apt-cache policy coreutils coreutils-from-gnu coreutils-from-uutils gnu-coreutils rust-coreutils 2>/dev/null | grep -E '^[a-z]|Installed|Candidate' || true
       - name: Install zstd
         run: command -v zstd || (sudo apt-get update && sudo apt-get install -y zstd)
       - name: Vet
