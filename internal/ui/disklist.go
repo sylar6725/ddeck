@@ -16,6 +16,9 @@ type entry struct {
 }
 
 func (m *Model) busy(path string) bool {
+	if path != "" && path == m.browse.formatting {
+		return true
+	}
 	for _, j := range m.jobs {
 		if j.Running() && (j.Src.Path == path || j.Dst.Path == path) {
 			return true

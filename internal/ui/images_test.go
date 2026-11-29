@@ -92,37 +92,47 @@ func TestEndJobNotifiesAndReleases(t *testing.T) {
 	}
 }
 
-func TestBrowser(t *testing.T) {
+func TestBrowserFolders(t *testing.T) {
 	dir := t.TempDir()
-	os.Mkdir(filepath.Join(dir, "sub"), 0o755)
-	os.Mkdir(filepath.Join(dir, ".hidden"), 0o755)
+	for _, d := range []string{"sub", ".hidden", "lost+found", "systemd-private-abc"} {
+		os.Mkdir(filepath.Join(dir, d), 0o755)
+	}
 	os.WriteFile(filepath.Join(dir, "a.img"), []byte("x"), 0o644)
+	os.WriteFile(filepath.Join(dir, "a.img.txt"), []byte("ddeck disk image\n=====\nStatus: COMPLETE\nModel: Test Disk 32G\n"), 0o644)
 	os.WriteFile(filepath.Join(dir, "b.img.zst"), []byte("x"), 0o644)
 	os.WriteFile(filepath.Join(dir, "notes.txt"), []byte("x"), 0o644)
 
 	m := testModel()
 	m.openBrowser(browseRestore)
-	m.loadDir(dir)
+	m.openFolder(dir)
 	names := map[string]bkind{}
 	for _, e := range m.browse.entries {
 		names[e.name] = e.kind
 	}
-	if names["sub"] != bkDir || names["a.img"] != bkFile || names["b.img.zst"] != bkFile {
+	if len(names) != 4 || names["sub"] != bkDir || names["a.img"] != bkFile || names["b.img.zst"] != bkFile || names[".."] != bkParent {
 		t.Fatalf("entries %v", names)
 	}
-	if _, ok := names["notes.txt"]; ok {
-		t.Error("non-image file listed")
+	if !hidden("/", "proc") || hidden("/home", "proc") {
+		t.Error("/proc must be hidden at the root only")
 	}
-	if _, ok := names[".hidden"]; ok {
-		t.Error("hidden folder listed")
-	}
-	checkSize(t, m, "browser")
 
-	for i, e := range m.browse.entries {
-		if e.name == "sub" {
-			m.browse.cur = i
+	pick := func(name string) {
+		for i, e := range m.browse.entries {
+			if e.name == name {
+				m.browse.cur = i
+			}
 		}
 	}
+	pick("a.img")
+	if v := checkSize(t, m, "preview"); !strings.Contains(v, "Test Disk 32G") {
+		t.Error("preview lacks the model of the original disk")
+	}
+	pick("b.img.zst")
+	if v := checkSize(t, m, "preview without info"); !strings.Contains(v, "No info file") {
+		t.Error("missing 'no info file'")
+	}
+
+	pick("sub")
 	m.Update(key("enter"))
 	if m.browse.dir != filepath.Join(dir, "sub") {
 		t.Fatalf("enter: dir %s", m.browse.dir)
@@ -131,28 +141,128 @@ func TestBrowser(t *testing.T) {
 	if m.browse.dir != dir {
 		t.Fatalf("left: dir %s", m.browse.dir)
 	}
+	m.Update(key("esc"))
+	if m.browse.step != stepPlaces || m.state != stBrowse {
+		t.Fatal("Esc must go back to the disks")
+	}
 
+	// Backup: folders only, [ Save here ], new folder, S.
+	m = testModel()
+	src := m.disks[0]
+	m.src, m.state = &src, stDest
 	m.openBrowser(browseBackup)
-	m.loadDir(dir)
+	m.openFolder(dir)
 	if m.browse.entries[0].kind != bkSaveHere {
-		t.Fatal("backup browser must start with [ Save here ]")
+		t.Fatal("backup folders start with [ Save here ]")
 	}
 	for _, e := range m.browse.entries {
 		if e.kind == bkFile {
-			t.Fatal("backup browser lists only folders")
+			t.Fatal("backup lists only folders")
 		}
+	}
+	m.Update(key("n"))
+	for _, r := range "lab 2" {
+		m.Update(key(string(r)))
+	}
+	if !m.typing() || m.browse.newDir != "lab 2" {
+		t.Fatalf("typing %v name %q", m.typing(), m.browse.newDir)
+	}
+	checkSize(t, m, "new folder")
+	m.Update(key("enter"))
+	if m.browse.dir != filepath.Join(dir, "lab 2") || m.browse.editing {
+		t.Fatalf("new folder: dir %s status %s", m.browse.dir, m.status)
+	}
+	m.Update(key("s"))
+	if m.state != stName || m.naming.dir != filepath.Join(dir, "lab 2") {
+		t.Fatalf("S: state %v dir %s", m.state, m.naming.dir)
+	}
+}
+
+// placesModel has a source disk, a data disk with three partitions and an empty disk.
+func placesModel(t *testing.T) (*Model, string) {
+	m := testModel()
+	mnt := t.TempDir()
+	src := disk.Disk{Name: "nvme0n1", Path: "/dev/nvme0n1", Type: "disk", Tran: "nvme", Model: "Samsung 980", Size: 500e9,
+		Parts: []disk.Part{{Path: "/dev/nvme0n1p1", FSType: "ext4", Size: 500e9}}}
+	data := disk.Disk{Name: "sdb", Path: "/dev/sdb", Type: "disk", Tran: "usb", Model: "Kingston", Size: 512e9, PTType: "gpt",
+		Parts: []disk.Part{
+			{Path: "/dev/sdb1", FSType: "ext4", Size: 500e9, Mountpoints: []string{mnt}},
+			{Path: "/dev/sdb2", FSType: "ntfs", Size: 10e9},
+			{Path: "/dev/sdb3", FSType: "swap", Size: 2e9},
+		}}
+	blank := disk.Disk{Name: "sdc", Path: "/dev/sdc", Type: "disk", Tran: "usb", Size: 64e9}
+	m.disks = []disk.Disk{src, data, blank}
+	m.content = map[string]disk.Content{src.Path: {Checked: true, PTType: "gpt"}, data.Path: {Checked: true, PTType: "gpt"}, blank.Path: {Checked: true}}
+	m.src, m.state = &m.disks[0], stDest
+	return m, mnt
+}
+
+func TestBrowserPlaces(t *testing.T) {
+	m, mnt := placesModel(t)
+	m.openBrowser(browseBackup)
+	b := &m.browse
+	cur := func() place { return b.places[b.pcur] }
+	if b.step != stepPlaces || cur().dev != "/dev/sdb1" {
+		t.Fatalf("step %v cursor on %+v", b.step, cur())
+	}
+	v := checkSize(t, m, "places")
+	for _, s := range []string{"this is the disk being saved", "mounted on " + mnt, "will be mounted on /mnt/ddeck/sdb2", "swap", "an ext4 partition will be created", "OTHER"} {
+		if !strings.Contains(v, s) {
+			t.Errorf("places lack %q", s)
+		}
+	}
+	for _, p := range b.places {
+		if p.dev == "/dev/nvme0n1p1" {
+			t.Error("partitions of the source disk are listed")
+		}
+	}
+	m.Update(key("down"))
+	if cur().dev != "/dev/sdb2" {
+		t.Fatalf("down: %+v", cur())
+	}
+	m.Update(key("down")) // skips the swap and the disk header
+	if cur().kind != pkBlank || cur().dev != "/dev/sdc" {
+		t.Fatalf("down: %+v", cur())
+	}
+	m.Update(key("up"))
+	m.Update(key("up"))
+	m.Update(key("enter"))
+	if b.step != stepFolders || b.dir != mnt {
+		t.Fatalf("enter on a mounted partition: step %v dir %s", b.step, b.dir)
+	}
+	if v := checkSize(t, m, "folders"); !strings.Contains(v, "sdb1 · Kingston") {
+		t.Error("folder header lacks its partition")
+	}
+	m.Update(key("esc"))
+	if b.step != stepPlaces || cur().dev != "/dev/sdb1" {
+		t.Fatalf("esc: step %v cursor %+v", b.step, cur())
+	}
+	m.Update(key("esc"))
+	if m.state != stDest {
+		t.Fatal("Esc on the disks closes the browser")
+	}
+
+	m.openBrowser(browseRestore)
+	for _, p := range m.browse.places {
+		if p.kind == pkBlank {
+			t.Fatal("restore offers to partition a disk")
+		}
+	}
+	if v := checkSize(t, m, "restore places"); !strings.Contains(v, "mounted read-only on /mnt/ddeck/sdb2") {
+		t.Error("restore must mount read-only")
 	}
 }
 
 func TestImageNames(t *testing.T) {
 	src := disk.Disk{Name: "sda", Path: "/dev/sda", Model: "WDC WD5000AAKS-65V0A0"}
 	now := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
-	names := imageNames(src, "/mnt/ddeck/sdb1", now, func(string) []string { return []string{"/dev/sdb"} })
-	if len(names) != 2 || names[0] != "dd-WDC_WD5000AAKS-65V0A0-20261129.img" || names[1] != "dd-sda-sdb.img" {
+	names := imageNames(src, now)
+	if len(names) != 2 || names[0] != "dd-WDC_WD5000AAKS-65V0A0-20261129.img" || names[1] != "dd-sda-20261129.img" {
 		t.Fatalf("%v", names)
 	}
-	if n := imageNames(src, "/tmp", now, func(string) []string { return nil }); len(n) != 1 {
-		t.Fatalf("without destination disk: %v", n)
+	src.Model = ""
+	if n := imageNames(src, now); len(n) != 1 || n[0] != "dd-sda-20261129.img" {
+		t.Fatalf("without model: %v", n)
 	}
 }
 
@@ -161,11 +271,10 @@ func TestBackupFlow(t *testing.T) {
 	m := testModel()
 	src := m.disks[0]
 	m.src, m.state = &src, stDest
-	m.disksOf = func(string) []string { return []string{"/dev/sdb"} }
 	m.openNaming(dir)
 
 	m.Update(key("down"))
-	m.Update(key("enter")) // dd-nvme0n1-sdb.img
+	m.Update(key("enter")) // dd-nvme0n1-<date>.img
 	if m.state != stCompress {
 		t.Fatalf("state %v, want the compression question", m.state)
 	}
@@ -174,7 +283,7 @@ func TestBackupFlow(t *testing.T) {
 	if m.state != stConfirm || m.confirm.plan.Mode != dd.Backup || !m.confirm.plan.Compressed {
 		t.Fatalf("state %v plan %+v status %s", m.state, m.confirm.plan, m.status)
 	}
-	if want := filepath.Join(dir, "dd-nvme0n1-sdb.img.zst"); m.dst.Path != want {
+	if want := filepath.Join(dir, "dd-nvme0n1-"+time.Now().Format("20060102")+".img.zst"); m.dst.Path != want {
 		t.Fatalf("image %s, want %s", m.dst.Path, want)
 	}
 	if m.confirm.blocked || m.confirm.needOui {
@@ -236,5 +345,43 @@ func TestHeaderShowsVersion(t *testing.T) {
 	m := testModel()
 	if v := checkSize(t, m, "header"); !strings.Contains(v, "ddeck v9.8.7 — disk cloning") {
 		t.Error("version missing from the title")
+	}
+}
+
+func TestBlankDiskGetsExt4(t *testing.T) {
+	m, _ := placesModel(t)
+	var prepared string
+	mnt := t.TempDir()
+	m.hasFormatTools = func() bool { return true }
+	m.prepareDisk = func(dev string) (string, string, error) {
+		prepared = dev
+		return dev + "1", mnt, nil
+	}
+	m.openBrowser(browseBackup)
+	b := &m.browse
+	for i, p := range b.places {
+		if p.kind == pkBlank {
+			b.pcur = i
+		}
+	}
+	m.Update(key("enter"))
+	if b.format != "/dev/sdc" {
+		t.Fatal("Enter must ask before partitioning")
+	}
+	if v := checkSize(t, m, "format confirm"); !strings.Contains(v, "an ext4 partition will be created over the whole disk (64.0 GB)") {
+		t.Error("warning missing")
+	}
+	m.Update(key("esc"))
+	if b.format != "" || m.state != stBrowse || prepared != "" {
+		t.Fatal("Esc must cancel without partitioning")
+	}
+	m.Update(key("enter"))
+	_, cmd := m.Update(key("y"))
+	if cmd == nil || b.formatting != "/dev/sdc" || !m.busy("/dev/sdc") {
+		t.Fatal("y must start partitioning")
+	}
+	m.Update(cmd())
+	if prepared != "/dev/sdc" || b.formatting != "" || b.step != stepFolders || b.dir != mnt || m.mounts[mnt] != "/dev/sdc1" {
+		t.Fatalf("prepared %q step %v dir %s mounts %v status %s", prepared, b.step, b.dir, m.mounts, m.status)
 	}
 }

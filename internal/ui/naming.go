@@ -34,23 +34,20 @@ func safeName(s string) string {
 	return s
 }
 
-// imageNames proposes dd-<model>-<date>.img and dd-<source>-<destination>.img,
-// where destination is the disk holding dir (when it can be found).
-func imageNames(src disk.Disk, dir string, now time.Time, disksOf func(string) []string) []string {
-	model := src.Model
-	if model == "" {
-		model = src.Name
+// imageNames proposes dd-<model>-<date>.img and dd-<source>-<date>.img
+// (only one of them when the disk has no model name).
+func imageNames(src disk.Disk, now time.Time) []string {
+	date := now.Format("20060102")
+	byDev := "dd-" + safeName(src.Name) + "-" + date + ".img"
+	if src.Model == "" {
+		return []string{byDev}
 	}
-	names := []string{"dd-" + safeName(model) + "-" + now.Format("20060102") + ".img"}
-	if d := disksOf(dir); len(d) > 0 {
-		names = append(names, "dd-"+safeName(src.Name)+"-"+safeName(filepath.Base(d[0]))+".img")
-	}
-	return names
+	return []string{"dd-" + safeName(src.Model) + "-" + date + ".img", byDev}
 }
 
 // openNaming shows the name choice for an image written in dir.
 func (m *Model) openNaming(dir string) {
-	m.naming = nameState{dir: dir, options: imageNames(*m.src, dir, time.Now(), m.disksOf)}
+	m.naming = nameState{dir: dir, options: imageNames(*m.src, time.Now())}
 	m.state = stName
 }
 

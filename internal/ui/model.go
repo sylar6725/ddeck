@@ -4,6 +4,7 @@ package ui
 import (
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/charmbracelet/bubbles/progress"
@@ -52,6 +53,7 @@ type Model struct {
 	content  map[string]disk.Content
 	scanning bool
 	scanErr  error
+	asked    bool // the user pressed r: report the end of the scan in the status line
 
 	state, prev    state
 	srcCur, dstCur int
@@ -79,6 +81,9 @@ type Model struct {
 	freeSpace func(dir string) (int64, error)
 	hold      func() bool
 	release   func()
+
+	hasFormatTools func() bool
+	prepareDisk    func(dev string) (part, dir string, err error)
 }
 
 // New creates the model.
@@ -99,6 +104,9 @@ func New(isRoot bool) *Model {
 		freeSpace: disk.FreeSpace,
 		hold:      power.Hold,
 		release:   power.Release,
+
+		hasFormatTools: disk.HasFormatTools,
+		prepareDisk:    prepareDisk,
 	}
 }
 
@@ -184,6 +192,14 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case scanMsg:
 		m.scanning = false
 		m.scanErr = msg.err
+		if m.asked {
+			m.asked = false
+			if msg.err != nil {
+				m.status = sRed.Render(tr("Detection failed: ", "Échec de la détection : ") + msg.err.Error())
+			} else {
+				m.status = sGreen.Render(fmt.Sprintf(tr("%d disks detected.", "%d disques détectés."), len(msg.disks)))
+			}
+		}
 		m.disks = msg.disks
 		m.content = msg.content
 		if m.src != nil && !m.src.IsImage() {
@@ -195,9 +211,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 		if m.state == stBrowse {
-			cur := m.browse.cur
-			m.loadDir(m.browse.dir)
-			m.browse.cur = min(cur, max(0, len(m.browse.entries)-1))
+			m.refreshBrowse()
 		}
 		m.clampCursors()
 
@@ -227,6 +241,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.endJob(j)
 		}
 		return m, m.rescan()
+
+	case formatDoneMsg:
+		return m, m.formatDone(msg)
 
 	case tea.KeyMsg:
 		return m.handleKey(msg)
@@ -355,7 +372,7 @@ func (m *Model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "q":
 		return m.askQuit()
 	case "r":
-		m.status = tr("Detecting disks…", "Détection des disques…")
+		m.status, m.asked = tr("Detecting disks…", "Détection des disques…"), true
 		return m, m.rescan()
 	case "tab":
 		if m.state == stJobs {
@@ -477,7 +494,8 @@ func (m *Model) toggleVerify(j *dd.Job) {
 // typing is true while a text field takes the keyboard.
 func (m *Model) typing() bool {
 	return (m.state == stConfirm && m.confirm.needOui && !m.confirm.blocked) ||
-		(m.state == stName && m.naming.editing)
+		(m.state == stName && m.naming.editing) ||
+		(m.state == stBrowse && m.browse.editing)
 }
 
 // toggleLang switches between English and French and refreshes translated state.
@@ -488,9 +506,7 @@ func (m *Model) toggleLang() {
 		m.confirm.msg = ""
 	}
 	if m.state == stBrowse {
-		cur := m.browse.cur
-		m.loadDir(m.browse.dir)
-		m.browse.cur = cur
+		m.refreshBrowse()
 	}
 	m.status = sCyan.Render(tr("Language: ", "Langue : ") + l.Name())
 }
@@ -572,7 +588,7 @@ func (m *Model) View() string {
 func (m *Model) renderHeader(w int) string {
 	left := sHeader.Render("ddeck " + version.Version + tr(" — disk cloning", " — clonage de disques"))
 	if m.status != "" {
-		left += "  " + m.status
+		left += "  " + strings.ReplaceAll(m.status, "\n", " ") // the header is one line
 	}
 	right := sGreen.Render("root ✔")
 	if !m.isRoot {
@@ -611,8 +627,23 @@ func (m *Model) renderHelp(w int) string {
 				tr("N/Esc", "N/Échap"), back, "l", lang)
 		}
 	case stBrowse:
-		s = help("↑/↓", tr("move", "naviguer"), tr("Enter/→", "Entrée/→"), tr("open / choose / mount", "ouvrir / choisir / monter"),
-			"←", tr("parent folder", "dossier parent"), "u", tr("unmount", "démonter"), esc, back, "l", lang)
+		switch {
+		case m.browse.formatting != "":
+			s = help("l", lang)
+		case m.browse.format != "":
+			s = help(tr("Y", "O"), tr("create the ext4 partition", "créer la partition ext4"), tr("N/Esc", "N/Échap"), tr("cancel", "annuler"), "l", lang)
+		case m.browse.step == stepPlaces:
+			s = help("↑/↓", tr("move", "naviguer"), tr("Enter", "Entrée"), tr("open / mount", "ouvrir / monter"),
+				"u", tr("unmount", "démonter"), esc, back, "l", lang)
+		case m.browse.editing:
+			s = help(tr("Enter", "Entrée"), tr("create the folder", "créer le dossier"), esc, tr("cancel", "annuler"), "F2", lang)
+		case m.browse.mode == browseBackup:
+			s = help(tr("Enter/→", "Entrée/→"), tr("open", "ouvrir"), "←", tr("parent", "parent"),
+				"S", tr("save here", "enregistrer ici"), "N", tr("new folder", "nouveau dossier"), esc, tr("disks", "disques"), "l", lang)
+		default:
+			s = help(tr("Enter/→", "Entrée/→"), tr("open / choose", "ouvrir / choisir"), "←", tr("parent", "parent"),
+				esc, tr("disks", "disques"), "l", lang)
+		}
 	case stName:
 		if m.naming.editing {
 			s = help(tr("Enter", "Entrée"), tr("use this name", "utiliser ce nom"), esc, back, "F2", lang)

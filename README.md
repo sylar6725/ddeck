@@ -68,13 +68,16 @@ The interface is in English by default. Press `l` (or `F2`) at any time to switc
 
 ## Disk images
 
-The last row of each list opens a file browser:
+The last row of each list opens the image browser, in two steps:
 
-- **Destination → 📄 Save to an image file…**: browse folders, then pick **[ Save here ]**. The browser also lists partitions that are not mounted: press Enter on one to mount it under `/mnt/ddeck/` and save there. ddeck unmounts it by itself at the end of the copy (and when you quit).
-- **Name of the image**: `dd-<model>-<YYYYMMDD>.img`, `dd-<source>-<destination>.img` (the disk being saved, then the disk that receives the file, e.g. `dd-sda-sdb.img`), or a name of your own.
+1. **Where?** Each disk is listed with its partitions underneath: mounted ones with their mount point and free space, unmounted ones that ddeck mounts under `/mnt/ddeck/` when you pick them, and the ones it cannot use (swap, LUKS, LVM…) greyed out with the reason. The disk being saved is never offered. Your home folder and `/` are at the bottom.
+2. **Which folder?** Only folders (and, for a restore, `.img` / `.img.zst` files) are listed; system folders such as `/proc` or `lost+found` are hidden. Esc goes back to the disks.
+
+- **Destination → 📄 Save to an image file…**: pick a partition, a folder (`N` creates a new one), then **[ Save here ]** or `S`. ddeck unmounts what it mounted by itself at the end of the copy (and when you quit). Empty disks are listed too (no partition, nothing but zeros where ddeck looked): press Enter, then Y, and ddeck creates a GPT table with one ext4 partition over the whole disk (labelled `ddeck`, needs `sfdisk` and `mkfs.ext4`), mounts it and opens it.
+- **Name of the image**: `dd-<model>-<YYYYMMDD>.img`, `dd-<source>-<YYYYMMDD>.img` (the device name, e.g. `dd-sda-20261129.img`), or a name of your own.
 - **Compression**: ddeck asks whether to compress with zstd (`.img.zst`). Empty space takes almost nothing once compressed. Without zstd installed, the image is not compressed.
 - **Info file**: next to the image, `<image>.txt` describes the original disk: model, serial number, size, sectors, partition table and partitions (`lsblk`), the `dd` command, compression, read errors, and the SHA-256 of the disk data (computed during the copy, without reading the image again). If the backup fails or is canceled, it is marked `INCOMPLETE`.
-- **Source → 📄 Restore from an image file…**: pick an `.img` or `.img.zst` file (partitions are mounted read-only here). The confirmation shows what the info file says about the original disk, and asks you to type `YES` if the image is marked incomplete or the destination holds data.
+- **Source → 📄 Restore from an image file…**: pick an `.img` or `.img.zst` file (partitions are mounted read-only here). Under the list, a preview shows what the info file says about the selected image: original disk, size, date, complete or not. The confirmation shows what the info file says about the original disk, and asks you to type `YES` if the image is marked incomplete or the destination holds data.
 
 Safety checks for a backup: the image cannot be written on the disk being saved, there must be enough free space (for a compressed image, ddeck only warns), and overwriting an existing file needs `YES`.
 
@@ -129,7 +132,7 @@ sudo ./ddeck
 | l / F2  | switch language English ⇄ French (`F2` also works while typing `YES`) |
 | q       | quit (asks first if copies are running) |
 
-In the file browser: Enter or → opens a folder, picks a file or mounts a partition, ← or Backspace goes to the parent folder, `u` unmounts a partition ddeck mounted, Esc goes back.
+In the image browser: Enter opens a partition (mounting it if needed), a folder or picks a file; `u` unmounts a partition ddeck mounted; ← or Backspace goes to the parent folder; `S` saves here and `N` creates a folder (backup); Esc goes back one step.
 
 ## Safe testing with loop devices
 
@@ -153,10 +156,11 @@ cmp src.img dst.img && echo identical
 go vet ./... && go test ./...
 ```
 
-End-to-end tests on real block devices (loop devices, a disk size that is not a multiple of `bs`, bad sectors simulated with `dmsetup`) need root:
+End-to-end tests on real block devices (loop devices, a disk size that is not a multiple of `bs`, bad sectors simulated with `dmsetup`, partitioning an empty disk) need root:
 
 ```
 go test -tags e2e -c -o dde2e.test ./internal/dd/ && sudo ./dde2e.test -test.v
+go test -tags e2e -c -o diske2e.test ./internal/disk/ && sudo ./diske2e.test -test.v
 ```
 
 GitHub Actions runs all of them on every push, and builds the release binary for every `v*` tag.
