@@ -31,16 +31,29 @@ func sh(t *testing.T, name string, args ...string) string {
 func loopDev(t *testing.T, size int64, data []byte) string {
 	t.Helper()
 	f := filepath.Join(t.TempDir(), "disk.raw")
-	if err := os.WriteFile(f, data, 0o644); err != nil {
+	fh, err := os.Create(f)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Truncate(f, size); err != nil {
+	if _, err := fh.Write(data); err != nil {
 		t.Fatal(err)
 	}
+	if err := fh.Truncate(size); err != nil {
+		t.Fatal(err)
+	}
+	// The loop device may read the backing file with direct I/O: flush it first.
+	if err := fh.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	fh.Close()
 	dev := sh(t, "losetup", "-f", "--show", f)
 	t.Cleanup(func() { exec.Command("losetup", "-d", dev).Run() })
+	settle()
 	return dev
 }
+
+// settle waits for udev to create the device nodes.
+func settle() { exec.Command("udevadm", "settle").Run() }
 
 func needRoot(t *testing.T) {
 	if os.Geteuid() != 0 {
@@ -66,12 +79,14 @@ func TestE2ESameSizeClone(t *testing.T) {
 	if len(plan.Tail) == 0 {
 		t.Fatal("expected a tail copy")
 	}
+	t.Log(plan.Command())
 	j := NewJob(1, src, dst, plan)
 	run(t, j, false)
 	if j.Status != Done {
 		t.Fatalf("status %v: %s", j.Status, j.Err)
 	}
 	if v := run(t, j, true).(VerifyDoneMsg); v.MismatchAt != -1 || v.Err != nil {
+		t.Logf("cmp: %s", cmpOut(src.Path, dst.Path))
 		t.Fatalf("verify: %+v", v)
 	}
 }
@@ -93,10 +108,15 @@ func TestE2EBadSectors(t *testing.T) {
 		t.Fatalf("dmsetup: %v %s", err, out)
 	}
 	t.Cleanup(func() { exec.Command("dmsetup", "remove", name).Run() })
+	settle()
+	probe, _ := exec.Command("dd", "if=/dev/mapper/"+name, "of=/dev/null", "bs=1M", "skip=8", "count=1").CombinedOutput()
+	t.Logf("direct dd on the bad area: %s", strings.TrimSpace(string(probe)))
 
 	src := blockDisk("/dev/mapper/"+name, sectors*512)
 	dst := blockDisk(loopDev(t, sectors*512, nil), sectors*512)
-	j := NewJob(1, src, dst, Optimize(src, dst))
+	plan := Optimize(src, dst)
+	t.Log(plan.Command())
+	j := NewJob(1, src, dst, plan)
 	run(t, j, false)
 	if j.Status != Done {
 		t.Fatalf("status %v: %s", j.Status, j.Err)
@@ -115,4 +135,9 @@ func TestE2EBadSectors(t *testing.T) {
 		t.Fatal("bad area not filled with zeros")
 	}
 	t.Logf("%d read errors", j.ReadErrors)
+}
+
+func cmpOut(a, b string) string {
+	out, _ := exec.Command("cmp", a, b).CombinedOutput()
+	return strings.TrimSpace(string(out))
 }
