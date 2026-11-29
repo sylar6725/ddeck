@@ -112,7 +112,7 @@ func NewJob(id int, src, dst disk.Disk, plan Plan) *Job {
 
 var (
 	progressRe  = regexp.MustCompile(`^(\d+) bytes .*copied, ([\d.]+) s`)
-	readErrorRe = regexp.MustCompile(`^dd: error reading`)
+	readErrorRe = regexp.MustCompile(`^(gnu)?dd: error reading`) // gnudd prefixes its own name
 )
 
 // ParseProgress extracts bytes copied and seconds elapsed from a dd line.

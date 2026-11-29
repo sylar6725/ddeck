@@ -15,8 +15,13 @@ import (
 )
 
 func TestIsReadError(t *testing.T) {
-	if !IsReadError("dd: error reading '/dev/sda': Input/output error") {
-		t.Error("read error not recognized")
+	for _, l := range []string{
+		"dd: error reading '/dev/sda': Input/output error",
+		"gnudd: error reading '/dev/sda': Input/output error", // Ubuntu 26.04
+	} {
+		if !IsReadError(l) {
+			t.Errorf("read error not recognized: %s", l)
+		}
 	}
 	if IsReadError("1024 bytes (1.0 kB) copied, 1 s, 1 kB/s") {
 		t.Error("progress line taken as a read error")
