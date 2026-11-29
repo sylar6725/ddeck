@@ -147,12 +147,13 @@ func TestBrowser(t *testing.T) {
 func TestImageNames(t *testing.T) {
 	src := disk.Disk{Name: "sda", Path: "/dev/sda", Model: "WDC WD5000AAKS-65V0A0"}
 	now := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
-	names := imageNames(src, "/mnt/ddeck/sdb1", now, func(string) []string { return []string{"/dev/sdb"} })
-	if len(names) != 2 || names[0] != "dd-WDC_WD5000AAKS-65V0A0-20261129.img" || names[1] != "dd-sda-sdb.img" {
+	names := imageNames(src, now)
+	if len(names) != 2 || names[0] != "dd-WDC_WD5000AAKS-65V0A0-20261129.img" || names[1] != "dd-sda-20261129.img" {
 		t.Fatalf("%v", names)
 	}
-	if n := imageNames(src, "/tmp", now, func(string) []string { return nil }); len(n) != 1 {
-		t.Fatalf("without destination disk: %v", n)
+	src.Model = ""
+	if n := imageNames(src, now); len(n) != 1 || n[0] != "dd-sda-20261129.img" {
+		t.Fatalf("without model: %v", n)
 	}
 }
 
@@ -161,11 +162,10 @@ func TestBackupFlow(t *testing.T) {
 	m := testModel()
 	src := m.disks[0]
 	m.src, m.state = &src, stDest
-	m.disksOf = func(string) []string { return []string{"/dev/sdb"} }
 	m.openNaming(dir)
 
 	m.Update(key("down"))
-	m.Update(key("enter")) // dd-nvme0n1-sdb.img
+	m.Update(key("enter")) // dd-nvme0n1-<date>.img
 	if m.state != stCompress {
 		t.Fatalf("state %v, want the compression question", m.state)
 	}
@@ -174,7 +174,7 @@ func TestBackupFlow(t *testing.T) {
 	if m.state != stConfirm || m.confirm.plan.Mode != dd.Backup || !m.confirm.plan.Compressed {
 		t.Fatalf("state %v plan %+v status %s", m.state, m.confirm.plan, m.status)
 	}
-	if want := filepath.Join(dir, "dd-nvme0n1-sdb.img.zst"); m.dst.Path != want {
+	if want := filepath.Join(dir, "dd-nvme0n1-"+time.Now().Format("20060102")+".img.zst"); m.dst.Path != want {
 		t.Fatalf("image %s, want %s", m.dst.Path, want)
 	}
 	if m.confirm.blocked || m.confirm.needOui {

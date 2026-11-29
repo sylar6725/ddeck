@@ -73,7 +73,7 @@ Les captures ci-dessous sont en anglais, la langue par défaut ; la touche `l` p
 La dernière ligne de chaque liste ouvre un navigateur de fichiers :
 
 - **Destination → 📄 Sauvegarder dans une image…** : on parcourt les dossiers, puis on choisit **[ Enregistrer ici ]**. Le navigateur liste aussi les partitions non montées : Entrée sur l'une d'elles la monte dans `/mnt/ddeck/` pour y enregistrer l'image. ddeck la démonte tout seul à la fin de la copie (et en quittant).
-- **Nom de l'image** : `dd-<modèle>-<AAAAMMJJ>.img`, `dd-<source>-<destination>.img` (le disque sauvegardé, puis le disque qui reçoit le fichier, par ex. `dd-sda-sdb.img`), ou un nom personnalisé.
+- **Nom de l'image** : `dd-<modèle>-<AAAAMMJJ>.img`, `dd-<source>-<AAAAMMJJ>.img` (le nom du périphérique, par ex. `dd-sda-20261129.img`), ou un nom personnalisé.
 - **Compression** : ddeck demande s'il faut compresser avec zstd (`.img.zst`). L'espace vide ne prend presque rien une fois compressé. Si zstd n'est pas installé, l'image n'est pas compressée.
 - **Fichier d'info** : à côté de l'image, `<image>.txt` décrit le disque d'origine : modèle, numéro de série, taille, secteurs, table de partitions et partitions (`lsblk`), commande `dd`, compression, erreurs de lecture, et l'empreinte SHA-256 des données du disque (calculée pendant la copie, sans relire l'image). Si la sauvegarde échoue ou est annulée, il est marqué `INCOMPLETE`.
 - **Source → 📄 Restaurer depuis une image…** : on choisit un fichier `.img` ou `.img.zst` (ici, les partitions sont montées en lecture seule). La confirmation affiche ce que dit le fichier d'info sur le disque d'origine, et demande de taper `OUI` si l'image est marquée incomplète ou si la destination contient des données.

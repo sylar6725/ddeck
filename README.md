@@ -71,7 +71,7 @@ The interface is in English by default. Press `l` (or `F2`) at any time to switc
 The last row of each list opens a file browser:
 
 - **Destination → 📄 Save to an image file…**: browse folders, then pick **[ Save here ]**. The browser also lists partitions that are not mounted: press Enter on one to mount it under `/mnt/ddeck/` and save there. ddeck unmounts it by itself at the end of the copy (and when you quit).
-- **Name of the image**: `dd-<model>-<YYYYMMDD>.img`, `dd-<source>-<destination>.img` (the disk being saved, then the disk that receives the file, e.g. `dd-sda-sdb.img`), or a name of your own.
+- **Name of the image**: `dd-<model>-<YYYYMMDD>.img`, `dd-<source>-<YYYYMMDD>.img` (the device name, e.g. `dd-sda-20261129.img`), or a name of your own.
 - **Compression**: ddeck asks whether to compress with zstd (`.img.zst`). Empty space takes almost nothing once compressed. Without zstd installed, the image is not compressed.
 - **Info file**: next to the image, `<image>.txt` describes the original disk: model, serial number, size, sectors, partition table and partitions (`lsblk`), the `dd` command, compression, read errors, and the SHA-256 of the disk data (computed during the copy, without reading the image again). If the backup fails or is canceled, it is marked `INCOMPLETE`.
 - **Source → 📄 Restore from an image file…**: pick an `.img` or `.img.zst` file (partitions are mounted read-only here). The confirmation shows what the info file says about the original disk, and asks you to type `YES` if the image is marked incomplete or the destination holds data.
