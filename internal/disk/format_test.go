@@ -35,3 +35,10 @@ func TestBlank(t *testing.T) {
 		t.Error("image taken as blank")
 	}
 }
+
+func TestOneLine(t *testing.T) {
+	out := []byte("mount: /mnt/ddeck/sda: wrong fs type.\n       dmesg(1) may have more information.\n")
+	if got := oneLine(out); got != "mount: /mnt/ddeck/sda: wrong fs type. dmesg(1) may have more information." {
+		t.Fatalf("%q", got)
+	}
+}

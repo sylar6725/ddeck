@@ -54,7 +54,7 @@ func ImageSize(path string) (int64, error) {
 	}
 	out, err := exec.Command("zstd", "-lv", path).CombinedOutput()
 	if err != nil {
-		return 0, fmt.Errorf("zstd -lv: %s", strings.TrimSpace(string(out)))
+		return 0, fmt.Errorf("zstd -lv: %s", oneLine(out))
 	}
 	return parseZstdSize(string(out))
 }

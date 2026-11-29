@@ -4,6 +4,7 @@ package ui
 import (
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/charmbracelet/bubbles/progress"
@@ -201,9 +202,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 		if m.state == stBrowse {
-			cur := m.browse.cur
-			m.loadDir(m.browse.dir)
-			m.browse.cur = min(cur, max(0, len(m.browse.entries)-1))
+			m.refreshBrowse()
 		}
 		m.clampCursors()
 
@@ -486,7 +485,8 @@ func (m *Model) toggleVerify(j *dd.Job) {
 // typing is true while a text field takes the keyboard.
 func (m *Model) typing() bool {
 	return (m.state == stConfirm && m.confirm.needOui && !m.confirm.blocked) ||
-		(m.state == stName && m.naming.editing)
+		(m.state == stName && m.naming.editing) ||
+		(m.state == stBrowse && m.browse.editing)
 }
 
 // toggleLang switches between English and French and refreshes translated state.
@@ -497,9 +497,7 @@ func (m *Model) toggleLang() {
 		m.confirm.msg = ""
 	}
 	if m.state == stBrowse {
-		cur := m.browse.cur
-		m.loadDir(m.browse.dir)
-		m.browse.cur = cur
+		m.refreshBrowse()
 	}
 	m.status = sCyan.Render(tr("Language: ", "Langue : ") + l.Name())
 }
@@ -581,7 +579,7 @@ func (m *Model) View() string {
 func (m *Model) renderHeader(w int) string {
 	left := sHeader.Render("ddeck " + version.Version + tr(" — disk cloning", " — clonage de disques"))
 	if m.status != "" {
-		left += "  " + m.status
+		left += "  " + strings.ReplaceAll(m.status, "\n", " ") // the header is one line
 	}
 	right := sGreen.Render("root ✔")
 	if !m.isRoot {
@@ -625,9 +623,17 @@ func (m *Model) renderHelp(w int) string {
 			s = help("l", lang)
 		case m.browse.format != "":
 			s = help(tr("Y", "O"), tr("create the ext4 partition", "créer la partition ext4"), tr("N/Esc", "N/Échap"), tr("cancel", "annuler"), "l", lang)
+		case m.browse.step == stepPlaces:
+			s = help("↑/↓", tr("move", "naviguer"), tr("Enter", "Entrée"), tr("open / mount", "ouvrir / monter"),
+				"u", tr("unmount", "démonter"), esc, back, "l", lang)
+		case m.browse.editing:
+			s = help(tr("Enter", "Entrée"), tr("create the folder", "créer le dossier"), esc, tr("cancel", "annuler"), "F2", lang)
+		case m.browse.mode == browseBackup:
+			s = help(tr("Enter/→", "Entrée/→"), tr("open", "ouvrir"), "←", tr("parent", "parent"),
+				"S", tr("save here", "enregistrer ici"), "N", tr("new folder", "nouveau dossier"), esc, tr("disks", "disques"), "l", lang)
 		default:
-			s = help("↑/↓", tr("move", "naviguer"), tr("Enter/→", "Entrée/→"), tr("open / choose / mount", "ouvrir / choisir / monter"),
-				"←", tr("parent folder", "dossier parent"), "u", tr("unmount", "démonter"), esc, back, "l", lang)
+			s = help(tr("Enter/→", "Entrée/→"), tr("open / choose", "ouvrir / choisir"), "←", tr("parent", "parent"),
+				esc, tr("disks", "disques"), "l", lang)
 		}
 	case stName:
 		if m.naming.editing {

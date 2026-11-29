@@ -2,15 +2,21 @@ package ui
 
 import (
 	"os"
+	"os/user"
 	"path/filepath"
 	"sort"
 	"strings"
+	"unicode"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
+	"ddeck/internal/dd"
 	"ddeck/internal/disk"
 )
+
+// The image browser has two steps: first a disk or partition (places), then a
+// folder in it (and, for a restore, an image file).
 
 type browseMode int
 
@@ -19,13 +25,49 @@ const (
 	browseRestore                   // pick an image file
 )
 
+type browseStep int
+
+const (
+	stepPlaces browseStep = iota
+	stepFolders
+)
+
+// pkind is the kind of a row of the places step.
+type pkind int
+
+const (
+	pkDisk  pkind = iota // disk header, not selectable
+	pkPart               // partition (or whole disk) holding a filesystem
+	pkBlank              // empty disk ddeck can partition (ext4)
+	pkNote               // greyed line under a disk (source disk, nothing usable)
+	pkGroup              // "OTHER" header
+	pkDir                // a folder of the system (home, /)
+)
+
+type place struct {
+	kind   pkind
+	dev    string // device of a partition or blank disk
+	path   string // folder of a pkDir row
+	text   string // pkDisk / pkGroup / pkNote / pkDir label
+	fstype string
+	size   int64
+	mount  string // mount point when mounted
+	free   int64
+	ours   bool   // mounted by ddeck
+	reason string // non-empty: shown greyed, not selectable
+}
+
+func (p place) selectable() bool {
+	return p.reason == "" && (p.kind == pkPart || p.kind == pkBlank || p.kind == pkDir)
+}
+
+// key identifies a row across rescans.
+func (p place) key() string { return p.dev + "|" + p.path }
+
 type bkind int
 
 const (
 	bkSaveHere bkind = iota
-	bkMount          // shortcut to a mounted filesystem
-	bkVolume         // unmounted partition ddeck can mount
-	bkBlank          // empty disk ddeck can partition (ext4) to hold the image
 	bkParent
 	bkDir
 	bkFile
@@ -34,20 +76,26 @@ const (
 type bentry struct {
 	kind bkind
 	name string
-	path string // folder, file or device
+	path string
 	size int64
-	note string
-	ours bool // mounted by ddeck
 }
 
 type browseState struct {
-	mode    browseMode
+	mode browseMode
+	step browseStep
+
+	places []place
+	pcur   int
+
 	dir     string
 	entries []bentry
 	cur     int
 	err     string
 	free    int64
 	hasFree bool
+
+	editing bool   // typing the name of a new folder
+	newDir  string // that name
 
 	format     string // empty disk waiting for the user's go-ahead to partition it
 	formatting string // empty disk being partitioned
@@ -59,16 +107,217 @@ type formatDoneMsg struct {
 	err            error
 }
 
-// openBrowser shows the file browser, starting in the current directory.
+// openBrowser shows the places step.
 func (m *Model) openBrowser(mode browseMode) {
-	dir, err := os.Getwd()
-	if err != nil {
-		dir = "/"
-	}
 	m.browse = browseState{mode: mode}
 	m.prev = m.state
 	m.state = stBrowse
+	m.loadPlaces()
+	for i, p := range m.browse.places { // start on a partition ddeck mounted, if any
+		if p.ours && p.selectable() {
+			m.browse.pcur = i
+			return
+		}
+	}
+	m.browse.pcur = m.nextPlace(-1, 1)
+}
+
+// ---- step 1: places ----
+
+// loadPlaces lists the disks, their partitions and a few folders, keeping the cursor row.
+func (m *Model) loadPlaces() {
+	b := &m.browse
+	keep := ""
+	if b.pcur < len(b.places) {
+		keep = b.places[b.pcur].key()
+	}
+	b.places = m.placeEntries()
+	b.pcur = 0
+	for i, p := range b.places {
+		if keep != "" && p.key() == keep {
+			b.pcur = i
+			return
+		}
+	}
+	b.pcur = m.nextPlace(-1, 1)
+}
+
+// nextPlace returns the next selectable row from i in direction dir (i if none).
+func (m *Model) nextPlace(i, dir int) int {
+	for j := i + dir; j >= 0 && j < len(m.browse.places); j += dir {
+		if m.browse.places[j].selectable() {
+			return j
+		}
+	}
+	if i < 0 {
+		return 0
+	}
+	return i
+}
+
+func (m *Model) placeEntries() []place {
+	backup := m.browse.mode == browseBackup
+	var out []place
+	for _, d := range m.disks {
+		if d.IsImage() {
+			continue
+		}
+		head := place{kind: pkDisk, dev: d.Path,
+			text: d.Path + "  " + d.Kind().String() + "  " + humanBytes(d.Size) + "  " + d.Label()}
+		if backup && m.src != nil && d.Path == m.src.Path {
+			out = append(out, head, place{kind: pkNote, dev: d.Path,
+				reason: tr("this is the disk being saved", "c'est le disque sauvegardé")})
+			continue
+		}
+		out = append(out, head)
+		busy := m.busy(d.Path)
+		parts := d.Parts
+		if len(parts) == 0 && d.FSType != "" { // filesystem on the whole disk
+			parts = []disk.Part{{Path: d.Path, FSType: d.FSType, Size: d.Size, Mountpoints: d.Mountpoints}}
+		}
+		if len(parts) == 0 {
+			switch {
+			case backup && !busy && !d.IsSystem() && disk.Blank(d, m.content[d.Path]):
+				out = append(out, place{kind: pkBlank, dev: d.Path, size: d.Size})
+			case busy:
+				out = append(out, place{kind: pkNote, dev: d.Path, reason: tr("copy running", "copie en cours")})
+			default:
+				out = append(out, place{kind: pkNote, dev: d.Path, reason: tr("no filesystem", "aucun système de fichiers")})
+			}
+			continue
+		}
+		for _, p := range parts {
+			out = append(out, m.partPlace(p, busy))
+		}
+	}
+	out = append(out, place{kind: pkGroup, text: tr("OTHER", "AUTRES")})
+	if home := realHome(); home != "" {
+		out = append(out, place{kind: pkDir, path: home, text: "🏠 " + home})
+	}
+	out = append(out, place{kind: pkDir, path: "/", text: "📁 /  " + tr("(root)", "(racine)")})
+	return out
+}
+
+// partPlace describes one partition: mounted, mountable, or not usable.
+func (m *Model) partPlace(p disk.Part, busy bool) place {
+	pl := place{kind: pkPart, dev: p.Path, fstype: p.FSType, size: p.Size}
+	for dir, dev := range m.mounts {
+		if dev == p.Path {
+			pl.mount, pl.ours = dir, true
+		}
+	}
+	if pl.mount == "" {
+		for _, mp := range p.Mountpoints {
+			if mp != "" && mp != "[SWAP]" && (pl.mount == "" || len(mp) < len(pl.mount)) {
+				pl.mount = mp
+			}
+		}
+	}
+	if pl.mount != "" {
+		if free, err := m.freeSpace(pl.mount); err == nil {
+			pl.free = free
+		}
+		return pl
+	}
+	switch ok, why := disk.Mountable(p.FSType); {
+	case !ok:
+		pl.reason = tr("not usable: ", "non utilisable : ") + why
+	case len(p.Mountpoints) > 0: // swap in use…
+		pl.reason = tr("in use", "utilisée")
+	case busy:
+		pl.reason = tr("copy running", "copie en cours")
+	}
+	return pl
+}
+
+// realHome is the home folder of the user who ran sudo, or of the current user.
+func realHome() string {
+	if u := os.Getenv("SUDO_USER"); u != "" {
+		if usr, err := user.Lookup(u); err == nil && usr.HomeDir != "" {
+			return usr.HomeDir
+		}
+	}
+	if h, err := os.UserHomeDir(); err == nil {
+		return h
+	}
+	return ""
+}
+
+// openPlace acts on the selected place: open its folder, mount it, or offer the ext4 partition.
+func (m *Model) openPlace(p place) tea.Cmd {
+	switch p.kind {
+	case pkDir:
+		m.openFolder(p.path)
+	case pkPart:
+		if p.mount != "" {
+			m.openFolder(p.mount)
+			return nil
+		}
+		return m.mountVolume(p.dev)
+	case pkBlank:
+		if !m.hasFormatTools() {
+			m.status = sRed.Render(tr("sfdisk and mkfs.ext4 are needed to partition ", "sfdisk et mkfs.ext4 sont nécessaires pour partitionner ") + p.dev)
+			return nil
+		}
+		m.browse.format = p.dev
+	}
+	return nil
+}
+
+func (m *Model) handlePlacesKey(key string) tea.Cmd {
+	b := &m.browse
+	if b.format != "" {
+		switch key {
+		case "y", "Y", "o", "O", "enter":
+			return m.formatBlank(b.format)
+		case "n", "N", "esc":
+			b.format = ""
+		}
+		return nil
+	}
+	var cur *place
+	if b.pcur < len(b.places) && b.places[b.pcur].selectable() {
+		cur = &b.places[b.pcur]
+	}
+	switch key {
+	case "up", "k":
+		b.pcur = m.nextPlace(b.pcur, -1)
+	case "down", "j":
+		b.pcur = m.nextPlace(b.pcur, 1)
+	case "home":
+		b.pcur = m.nextPlace(-1, 1)
+	case "end":
+		b.pcur = m.nextPlace(len(b.places), -1)
+	case "esc":
+		m.state = m.prev
+	case "u":
+		if cur != nil && cur.ours {
+			return m.unmount(cur.mount)
+		}
+	case "enter", "right", "m": // not "l": it switches the language
+		if cur != nil {
+			return m.openPlace(*cur)
+		}
+	}
+	return nil
+}
+
+// ---- step 2: folders ----
+
+// openFolder shows the folders step in dir.
+func (m *Model) openFolder(dir string) {
+	m.browse.step = stepFolders
+	m.browse.dir = ""
 	m.loadDir(dir)
+}
+
+// hiddenDirs are system folders of / that never hold images.
+var hiddenDirs = map[string]bool{"proc": true, "sys": true, "dev": true, "run": true, "boot": true, "snap": true}
+
+// hidden is true for names the folders step does not show.
+func hidden(dir, name string) bool {
+	return strings.HasPrefix(name, ".") || name == "lost+found" ||
+		strings.HasPrefix(name, "systemd-private-") || (dir == "/" && hiddenDirs[name])
 }
 
 // loadDir lists dir; on error the browser stays where it was and shows why.
@@ -82,23 +331,23 @@ func (m *Model) loadDir(dir string) {
 		}
 	}
 	b.dir, b.err, b.cur = dir, "", 0
-	b.free, err = disk.FreeSpace(dir)
+	if err != nil {
+		b.err = err.Error()
+	}
+	b.free, err = m.freeSpace(dir)
 	b.hasFree = err == nil
 
 	var out []bentry
 	if b.mode == browseBackup {
 		out = append(out, bentry{kind: bkSaveHere})
 	}
-	out = append(out, m.mountShortcuts()...)
-	out = append(out, m.volumeEntries()...)
-	out = append(out, m.blankEntries()...)
 	if dir != "/" {
 		out = append(out, bentry{kind: bkParent, name: "..", path: filepath.Dir(dir)})
 	}
 	var dirs, files []bentry
 	for _, it := range items {
 		name := it.Name()
-		if strings.HasPrefix(name, ".") {
+		if hidden(dir, name) {
 			continue
 		}
 		full := filepath.Join(dir, name)
@@ -121,81 +370,17 @@ func (m *Model) loadDir(dir string) {
 	b.entries = append(append(out, dirs...), files...)
 }
 
-// mountShortcuts lists mounted filesystems of the detected disks.
-func (m *Model) mountShortcuts() []bentry {
-	var out []bentry
-	seen := map[string]bool{}
-	add := func(mp, note string, ours bool) {
-		if mp == "" || mp == "[SWAP]" || seen[mp] {
-			return
-		}
-		seen[mp] = true
-		out = append(out, bentry{kind: bkMount, name: mp, path: mp, note: note, ours: ours})
-	}
-	for dir, dev := range m.mounts {
-		add(dir, filepath.Base(dev), true)
-	}
-	for _, d := range m.disks {
-		if m.browse.mode == browseBackup && m.src != nil && d.Path == m.src.Path {
-			continue // never write the image on the disk being saved
-		}
-		for _, mp := range d.AllMountpoints() {
-			add(mp, d.Name+" · "+d.Label(), false)
-		}
-	}
-	sort.SliceStable(out, func(i, j int) bool { return out[i].name < out[j].name })
-	return out
-}
-
-// volumeEntries lists partitions that can be mounted from the browser.
-func (m *Model) volumeEntries() []bentry {
-	skip := func(d disk.Disk) bool {
-		return m.busy(d.Path) || (m.browse.mode == browseBackup && m.src != nil && d.Path == m.src.Path)
-	}
-	var out []bentry
-	for _, v := range disk.MountableVolumes(m.disks, skip) {
-		out = append(out, bentry{kind: bkVolume, name: v.Path, path: v.Path, size: v.Size,
-			note: v.FSType + "  " + humanBytes(v.Size) + "  " + v.Label})
-	}
-	return out
-}
-
-// blankEntries lists empty disks that can receive an ext4 partition for the image.
-func (m *Model) blankEntries() []bentry {
-	if m.browse.mode != browseBackup {
-		return nil
-	}
-	var out []bentry
-	for _, d := range m.disks {
-		if (m.src != nil && d.Path == m.src.Path) || m.busy(d.Path) || d.IsSystem() || !disk.Blank(d, m.content[d.Path]) {
-			continue
-		}
-		out = append(out, bentry{kind: bkBlank, name: d.Path, path: d.Path, size: d.Size,
-			note: d.Kind().String() + "  " + humanBytes(d.Size) + "  " + d.Label()})
-	}
-	return out
-}
-
-func (m *Model) handleBrowseKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (m *Model) handleFoldersKey(k tea.KeyMsg) tea.Cmd {
 	b := &m.browse
-	key := k.String()
-	if b.formatting != "" {
-		return m, nil // wait for the partition
-	}
-	if b.format != "" {
-		switch key {
-		case "y", "Y", "o", "O", "enter":
-			return m, m.formatBlank(b.format)
-		case "n", "N", "esc":
-			b.format = ""
-		}
-		return m, nil
+	if b.editing {
+		m.handleNewDirKey(k)
+		return nil
 	}
 	var cur *bentry
 	if b.cur < len(b.entries) {
 		cur = &b.entries[b.cur]
 	}
-	switch key {
+	switch k.String() {
 	case "up", "k":
 		if b.cur > 0 {
 			b.cur--
@@ -207,24 +392,25 @@ func (m *Model) handleBrowseKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "home":
 		b.cur = 0
 	case "end":
-		b.cur = len(b.entries) - 1
+		b.cur = max(0, len(b.entries)-1)
 	case "pgup":
 		b.cur = max(0, b.cur-10)
 	case "pgdown":
-		b.cur = min(len(b.entries)-1, b.cur+10)
+		b.cur = max(0, min(len(b.entries)-1, b.cur+10))
 	case "esc":
-		m.state = m.prev
+		b.step = stepPlaces
+		m.loadPlaces()
 	case "left", "backspace", "h":
 		if b.dir != "/" {
 			m.loadDir(filepath.Dir(b.dir))
 		}
-	case "m":
-		if cur != nil && cur.kind == bkVolume {
-			return m, m.mountVolume(cur.path)
+	case "s", "S":
+		if b.mode == browseBackup {
+			m.openNaming(b.dir)
 		}
-	case "u":
-		if cur != nil && cur.kind == bkMount && cur.ours {
-			return m, m.unmount(cur.path)
+	case "n", "N":
+		if b.mode == browseBackup {
+			b.editing, b.newDir = true, ""
 		}
 	case "enter", "right": // not "l": it switches the language
 		if cur == nil {
@@ -233,22 +419,70 @@ func (m *Model) handleBrowseKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		switch cur.kind {
 		case bkSaveHere:
 			m.openNaming(b.dir)
-		case bkMount, bkParent, bkDir:
+		case bkParent, bkDir:
 			m.loadDir(cur.path)
-		case bkVolume:
-			return m, m.mountVolume(cur.path)
-		case bkBlank:
-			if !m.hasFormatTools() {
-				m.status = sRed.Render(tr("sfdisk and mkfs.ext4 are needed to partition ", "sfdisk et mkfs.ext4 sont nécessaires pour partitionner ") + cur.path)
-				break
-			}
-			b.format = cur.path
 		case bkFile:
 			m.pickImage(cur.path)
 		}
 	}
-	return m, nil
+	return nil
 }
+
+// handleNewDirKey edits the name of a new folder, then creates it and enters it.
+func (m *Model) handleNewDirKey(k tea.KeyMsg) {
+	b := &m.browse
+	switch k.Type {
+	case tea.KeyEsc:
+		b.editing = false
+	case tea.KeyEnter:
+		name := strings.TrimSpace(b.newDir)
+		if name == "" || name == "." || name == ".." {
+			return
+		}
+		path := filepath.Join(b.dir, name)
+		if err := os.Mkdir(path, 0o755); err != nil {
+			m.status = sRed.Render(tr("Cannot create the folder: ", "Impossible de créer le dossier : ") + err.Error())
+			return
+		}
+		b.editing = false
+		m.status = sGreen.Render(tr("Folder created: ", "Dossier créé : ") + path)
+		m.loadDir(path)
+	case tea.KeyBackspace:
+		if r := []rune(b.newDir); len(r) > 0 {
+			b.newDir = string(r[:len(r)-1])
+		}
+	case tea.KeyRunes, tea.KeySpace:
+		for _, r := range k.Runes {
+			if r != '/' && unicode.IsPrint(r) && len([]rune(b.newDir)) < 80 {
+				b.newDir += string(r)
+			}
+		}
+	}
+}
+
+func (m *Model) handleBrowseKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if m.browse.formatting != "" {
+		return m, nil // wait for the partition
+	}
+	if m.browse.step == stepPlaces {
+		return m, m.handlePlacesKey(k.String())
+	}
+	return m, m.handleFoldersKey(k)
+}
+
+// refreshBrowse reloads the current step after a rescan or a language switch.
+func (m *Model) refreshBrowse() {
+	b := &m.browse
+	if b.step == stepPlaces {
+		m.loadPlaces()
+		return
+	}
+	cur := b.cur
+	m.loadDir(b.dir)
+	b.cur = min(cur, max(0, len(b.entries)-1))
+}
+
+// ---- mounting ----
 
 // mountVolume mounts a partition under /mnt/ddeck and opens it.
 func (m *Model) mountVolume(dev string) tea.Cmd {
@@ -260,7 +494,7 @@ func (m *Model) mountVolume(dev string) tea.Cmd {
 	m.mounts[dir] = dev
 	delete(m.parked, dir)
 	m.status = sGreen.Render(dev + tr(" mounted on ", " monté sur ") + dir)
-	m.loadDir(dir)
+	m.openFolder(dir)
 	return m.rescan()
 }
 
@@ -295,7 +529,7 @@ func (m *Model) formatDone(msg formatDoneMsg) tea.Cmd {
 	delete(m.parked, msg.dir)
 	m.status = sGreen.Render(tr("ext4 partition created: ", "Partition ext4 créée : ") + msg.part + tr(", mounted on ", ", montée sur ") + msg.dir)
 	if m.state == stBrowse {
-		m.loadDir(msg.dir)
+		m.openFolder(msg.dir)
 	}
 	return m.rescan()
 }
@@ -314,10 +548,11 @@ func (m *Model) unmount(dir string) tea.Cmd {
 	}
 	delete(m.mounts, dir)
 	m.status = sGreen.Render(dir + tr(" unmounted", " démonté"))
-	if m.state == stBrowse && usesDir(m.browse.dir, dir) {
-		m.loadDir(filepath.Dir(dir))
-	} else if m.state == stBrowse {
-		m.loadDir(m.browse.dir)
+	if m.state == stBrowse {
+		if m.browse.step == stepFolders && usesDir(m.browse.dir, dir) {
+			m.browse.step = stepPlaces
+		}
+		m.refreshBrowse()
 	}
 	return m.rescan()
 }
@@ -347,45 +582,171 @@ func (m *Model) pickImage(path string) {
 	m.dstCur, m.state, m.status = 0, stDest, ""
 }
 
+// ---- rendering ----
+
+func (m *Model) browseTitle() string {
+	if m.browse.mode == browseRestore {
+		return tr("📄 RESTORE AN IMAGE", "📄 RESTAURER UNE IMAGE")
+	}
+	what := ""
+	if m.src != nil {
+		what = " " + m.src.Path + " (" + m.src.Label() + ", " + humanBytes(m.src.Size) + ")"
+	}
+	return tr("📄 SAVE", "📄 SAUVEGARDER") + what + tr(" TO AN IMAGE", " DANS UNE IMAGE")
+}
+
 func (m *Model) renderBrowse(w, h int) string {
+	if m.browse.step == stepPlaces {
+		return m.renderPlaces(w, h)
+	}
+	return m.renderFolders(w, h)
+}
+
+func (m *Model) renderPlaces(w, h int) string {
 	b := m.browse
-	title := tr("📄 SAVE TO AN IMAGE — choose a folder", "📄 SAUVEGARDER DANS UNE IMAGE — choisir un dossier")
+	step := tr("1 · Where should the image go? Choose a disk or a partition.",
+		"1 · Où enregistrer l'image ? Choisissez un disque ou une partition.")
 	if b.mode == browseRestore {
-		title = tr("📄 RESTORE AN IMAGE — choose a file", "📄 RESTAURER UNE IMAGE — choisir un fichier")
+		step = tr("1 · Where is the image? Choose a disk or a partition.",
+			"1 · Où se trouve l'image ? Choisissez un disque ou une partition.")
 	}
-	head := sBold.Render(b.dir)
-	if b.hasFree {
-		head += sDim.Render("   " + tr("free: ", "libre : ") + humanBytes(b.free))
-	}
-	lines := []string{sTitle.Render(title), "", head}
-	if b.err != "" {
-		lines = append(lines, sRed.Render(b.err))
-	}
+	lines := []string{sTitle.Render(m.browseTitle()), sBold.Render(step), ""}
+	var tail []string
 	if d := m.findDisk(b.format); b.format != "" && d != nil {
-		lines = append(lines, "",
+		tail = append(tail, "",
 			sOrange.Render(tr("⚠ ", "⚠ ")+b.format+tr(" is empty: an ext4 partition will be created over the whole disk (",
 				" est vide : une partition ext4 va être créée sur tout le disque (")+humanBytes(d.Size)+
 				tr(") to store the image.", ") pour enregistrer l'image.")),
 			sKey.Render(tr("[Y]", "[O]"))+tr(" create the partition    ", " créer la partition    ")+sKey.Render(tr("[Esc]", "[Échap]"))+tr(" cancel", " annuler"))
 	}
 	if b.formatting != "" {
-		lines = append(lines, "", sCyan.Render(tr("⏳ Creating the ext4 partition on ", "⏳ Création de la partition ext4 sur ")+b.formatting+"…"))
+		tail = append(tail, "", sCyan.Render(tr("⏳ Creating the ext4 partition on ", "⏳ Création de la partition ext4 sur ")+b.formatting+"…"))
+	}
+	lines = append(lines, window(len(b.places), b.pcur, h-2-len(lines)-len(tail), func(i int) string {
+		return m.renderPlace(b.places[i], i == b.pcur)
+	})...)
+	return modal(append(lines, tail...), w, h, cAccent)
+}
+
+func (m *Model) renderPlace(p place, selected bool) string {
+	marker, style := "    ", lipgloss.NewStyle()
+	if selected {
+		marker, style = "  "+sCursor.Render("▸ "), sCursor
+	}
+	switch p.kind {
+	case pkDisk:
+		return sBold.Render("💾 " + p.text)
+	case pkGroup:
+		return sBold.Render(p.text)
+	case pkNote:
+		return "    " + sDim.Render("✖ "+p.reason)
+	case pkDir:
+		return marker + style.Render(p.text)
+	case pkBlank:
+		return marker + "○ " + style.Render(tr("empty", "vide")) + "  " +
+			sYellow.Render(tr("→ an ext4 partition will be created over the whole disk", "→ une partition ext4 sera créée sur tout le disque"))
+	}
+	fs := p.fstype
+	if fs == "" {
+		fs = "—"
+	}
+	name := "💽 " + filepath.Base(p.dev) + "  " + fs + "  " + humanBytes(p.size)
+	switch {
+	case p.reason != "":
+		return "    " + sDim.Render(name+"  ✖ "+p.reason)
+	case p.mount != "":
+		s := marker + style.Render(name) + "  " + sGreen.Render(tr("mounted on ", "monté sur ")+p.mount) +
+			sDim.Render(" · "+tr("free ", "libre ")+humanBytes(p.free))
+		if p.ours {
+			s += "  " + sOrange.Render(tr("[mounted by ddeck]", "[monté par ddeck]"))
+		}
+		return s
+	}
+	how := tr("not mounted → will be mounted on ", "non monté → sera monté dans ")
+	if m.browse.mode == browseRestore {
+		how = tr("not mounted → will be mounted read-only on ", "non monté → sera monté en lecture seule dans ")
+	}
+	return marker + style.Render(name) + "  " + sYellow.Render(how+disk.MountDir(p.dev))
+}
+
+// dirOwner names the partition holding dir, from the mount points.
+func (m *Model) dirOwner(dir string) string {
+	best, owner := "", ""
+	for _, d := range m.disks {
+		parts := d.Parts
+		if len(parts) == 0 {
+			parts = []disk.Part{{Path: d.Path, Mountpoints: d.Mountpoints}}
+		}
+		for _, p := range parts {
+			for _, mp := range p.Mountpoints {
+				if mp != "[SWAP]" && usesDir(dir, mp) && len(mp) > len(best) {
+					best, owner = mp, filepath.Base(p.Path)+" · "+d.Label()
+				}
+			}
+		}
+	}
+	return owner
+}
+
+func (m *Model) renderFolders(w, h int) string {
+	b := m.browse
+	step := tr("2 · Choose a folder, then [ Save here ] (or S).", "2 · Choisissez un dossier, puis [ Enregistrer ici ] (ou S).")
+	if b.mode == browseRestore {
+		step = tr("2 · Choose the image file (.img or .img.zst).", "2 · Choisissez le fichier image (.img ou .img.zst).")
+	}
+	head := sBold.Render(b.dir)
+	if b.hasFree {
+		head += sDim.Render("   " + tr("free: ", "libre : ") + humanBytes(b.free))
+	}
+	if o := m.dirOwner(b.dir); o != "" {
+		head += sDim.Render("   (" + o + ")")
+	}
+	lines := []string{sTitle.Render(m.browseTitle()), sBold.Render(step), "", head}
+	if b.err != "" {
+		lines = append(lines, sRed.Render(b.err))
+	}
+	if b.editing {
+		lines = append(lines, tr("New folder: ", "Nouveau dossier : ")+sCursor.Render(b.newDir+"█")+
+			sDim.Render(tr("   Enter create · Esc cancel", "   Entrée créer · Échap annuler")))
 	}
 	lines = append(lines, "")
 
-	ih := h - 2 - len(lines)
-	if ih < 1 {
-		ih = 1
+	var tail []string
+	if b.mode == browseRestore && b.cur < len(b.entries) && b.entries[b.cur].kind == bkFile {
+		tail = m.renderPreview(b.entries[b.cur])
 	}
-	start := 0
-	if b.cur >= ih {
-		start = b.cur - ih + 1
+	if len(b.entries) == 0 || (len(b.entries) == 1 && b.entries[0].kind == bkParent) {
+		if b.mode == browseRestore {
+			tail = append([]string{sDim.Render(tr("    no image here", "    aucune image ici"))}, tail...)
+		}
 	}
-	end := min(len(b.entries), start+ih)
-	for i := start; i < end; i++ {
-		lines = append(lines, m.renderBentry(b.entries[i], i == b.cur))
+	lines = append(lines, window(len(b.entries), b.cur, h-2-len(lines)-len(tail), func(i int) string {
+		return m.renderBentry(b.entries[i], i == b.cur)
+	})...)
+	return modal(append(lines, tail...), w, h, cAccent)
+}
+
+// renderPreview describes the selected image from its info file.
+func (m *Model) renderPreview(e bentry) []string {
+	kind := tr("raw image", "image brute")
+	if disk.IsCompressedImage(e.path) {
+		kind = tr("zstd compressed image", "image compressée zstd")
 	}
-	return modal(lines, w, h, cAccent)
+	out := []string{"", sTitleOff.Render("─── " + e.name + " · " + kind + " · " + humanBytes(e.size) + " ───")}
+	sum, ok := dd.ReadInfoSummary(e.path)
+	if !ok {
+		return append(out, sDim.Render(tr("No info file (", "Pas de fichier d'info (")+filepath.Base(dd.InfoPath(e.path))+")"))
+	}
+	if sum.Incomplete {
+		out = append(out, sRed.Render(tr("⚠ INCOMPLETE image: the backup did not finish", "⚠ Image INCOMPLÈTE : la sauvegarde ne s'est pas terminée")))
+	}
+	for i, l := range sum.Lines {
+		if i >= 4 {
+			break
+		}
+		out = append(out, sDim.Render(l))
+	}
+	return out
 }
 
 func (m *Model) renderBentry(e bentry, selected bool) string {
@@ -396,18 +757,6 @@ func (m *Model) renderBentry(e bentry, selected bool) string {
 	switch e.kind {
 	case bkSaveHere:
 		return marker + sGreen.Bold(selected).Render(tr("[ Save here ]", "[ Enregistrer ici ]"))
-	case bkMount:
-		tag := ""
-		if e.ours {
-			tag = "  " + sOrange.Render(tr("[mounted by ddeck]", "[monté par ddeck]"))
-		}
-		return marker + sCyan.Render("⇢ ") + style.Render(e.name) + "  " + sDim.Render(e.note) + tag
-	case bkVolume:
-		return marker + "💽 " + style.Render(e.name) + "  " + sDim.Render(e.note) + "  " +
-			sYellow.Render(tr("[not mounted: Enter to mount]", "[non monté : Entrée pour monter]"))
-	case bkBlank:
-		return marker + "💽 " + style.Render(e.name) + "  " + sDim.Render(e.note) + "  " +
-			sYellow.Render(tr("[empty: Enter to create an ext4 partition]", "[vide : Entrée pour créer une partition ext4]"))
 	case bkParent:
 		return marker + style.Render("..")
 	case bkDir:
@@ -415,6 +764,23 @@ func (m *Model) renderBentry(e bentry, selected bool) string {
 	default:
 		return marker + "📄 " + style.Render(e.name) + "  " + sDim.Render(humanBytes(e.size))
 	}
+}
+
+// window renders the rows around cur that fit in height lines.
+func window(n, cur, height int, row func(int) string) []string {
+	if height < 1 {
+		height = 1
+	}
+	start := 0
+	if cur >= height {
+		start = cur - height + 1
+	}
+	end := min(n, start+height)
+	var out []string
+	for i := start; i < end; i++ {
+		out = append(out, row(i))
+	}
+	return out
 }
 
 // modal draws a centered double-bordered box.

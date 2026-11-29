@@ -6,47 +6,32 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"ddeck/internal/i18n"
 )
 
 // MountRoot is where ddeck mounts partitions chosen in the file browser.
 const MountRoot = "/mnt/ddeck"
 
-// Volume is a partition (or a whole disk without partitions) holding a filesystem.
-type Volume struct {
-	Path   string // /dev/sdb1
-	Disk   string // /dev/sdb
-	FSType string
-	Size   int64
-	Label  string // model of the disk
+// notMountable are filesystem types ddeck does not offer to mount, with the reason.
+var notMountable = map[string][2]string{
+	"swap":              {"swap", "swap"},
+	"crypto_LUKS":       {"encrypted (LUKS)", "chiffrée (LUKS)"},
+	"LVM2_member":       {"LVM volume", "volume LVM"},
+	"linux_raid_member": {"RAID member", "membre RAID"},
+	"zfs_member":        {"ZFS pool", "pool ZFS"},
+	"BitLocker":         {"encrypted (BitLocker)", "chiffrée (BitLocker)"},
 }
 
-// notMountable are filesystem types ddeck does not offer to mount.
-var notMountable = map[string]bool{
-	"swap": true, "crypto_LUKS": true, "LVM2_member": true,
-	"linux_raid_member": true, "zfs_member": true, "BitLocker": true,
-}
-
-// MountableVolumes lists unmounted filesystems of the given disks.
-// skip returns true for disks that must not be offered (source disk, busy disk…).
-func MountableVolumes(disks []Disk, skip func(Disk) bool) []Volume {
-	var out []Volume
-	for _, d := range disks {
-		if d.IsImage() || skip(d) {
-			continue
-		}
-		if len(d.Parts) == 0 {
-			if d.FSType != "" && !notMountable[d.FSType] && len(d.Mountpoints) == 0 {
-				out = append(out, Volume{Path: d.Path, Disk: d.Path, FSType: d.FSType, Size: d.Size, Label: d.Label()})
-			}
-			continue
-		}
-		for _, p := range d.Parts {
-			if p.FSType != "" && !notMountable[p.FSType] && len(p.Mountpoints) == 0 {
-				out = append(out, Volume{Path: p.Path, Disk: d.Path, FSType: p.FSType, Size: p.Size, Label: d.Label()})
-			}
-		}
+// Mountable tells whether ddeck can mount a filesystem type, and if not, why.
+func Mountable(fstype string) (bool, string) {
+	if fstype == "" {
+		return false, i18n.S("no filesystem", "aucun système de fichiers")
 	}
-	return out
+	if r, ok := notMountable[fstype]; ok {
+		return false, i18n.S(r[0], r[1])
+	}
+	return true, ""
 }
 
 // MountDir is the directory where Mount puts a volume.
@@ -64,7 +49,7 @@ func Mount(dev string, ro bool) (string, error) {
 	}
 	if out, err := exec.Command("mount", args...).CombinedOutput(); err != nil {
 		os.Remove(dir)
-		return "", fmt.Errorf("%s", strings.TrimSpace(string(out)))
+		return "", fmt.Errorf("%s", oneLine(out))
 	}
 	return dir, nil
 }
@@ -73,8 +58,11 @@ func Mount(dev string, ro bool) (string, error) {
 func Unmount(dir string) error {
 	exec.Command("sync", "-f", dir).Run()
 	if out, err := exec.Command("umount", dir).CombinedOutput(); err != nil {
-		return fmt.Errorf("%s", strings.TrimSpace(string(out)))
+		return fmt.Errorf("%s", oneLine(out))
 	}
 	os.Remove(dir) // only succeeds if empty
 	return nil
 }
+
+// oneLine turns command output into a single line, for the status bar.
+func oneLine(out []byte) string { return strings.Join(strings.Fields(string(out)), " ") }

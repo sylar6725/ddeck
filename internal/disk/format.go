@@ -26,7 +26,7 @@ func Format(dev string) (string, error) {
 	sf := exec.Command("sfdisk", "--quiet", "--wipe", "always", "--wipe-partitions", "always", "--label", "gpt", dev)
 	sf.Stdin = strings.NewReader(",,L\n") // one Linux partition, whole disk
 	if out, err := sf.CombinedOutput(); err != nil {
-		return "", fmt.Errorf("sfdisk: %s", strings.TrimSpace(string(out)))
+		return "", fmt.Errorf("sfdisk: %s", oneLine(out))
 	}
 	part := ""
 	for i := 0; i < 20 && part == ""; i++ { // the kernel and udev need a moment
@@ -40,7 +40,7 @@ func Format(dev string) (string, error) {
 		return "", fmt.Errorf("the new partition of %s did not appear", dev)
 	}
 	if out, err := exec.Command("mkfs.ext4", "-F", "-q", "-L", FormatLabel, part).CombinedOutput(); err != nil {
-		return "", fmt.Errorf("mkfs.ext4: %s", strings.TrimSpace(string(out)))
+		return "", fmt.Errorf("mkfs.ext4: %s", oneLine(out))
 	}
 	return part, nil
 }

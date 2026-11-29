@@ -38,27 +38,12 @@ func TestImageHelpers(t *testing.T) {
 	}
 }
 
-func TestMountableVolumes(t *testing.T) {
-	disks := []Disk{
-		{Name: "sda", Path: "/dev/sda", Model: "SYS", Parts: []Part{
-			{Path: "/dev/sda1", FSType: "vfat", Mountpoints: []string{"/boot/efi"}},
-			{Path: "/dev/sda2", FSType: "crypto_LUKS"},
-		}},
-		{Name: "sdb", Path: "/dev/sdb", Model: "DATA", Parts: []Part{
-			{Path: "/dev/sdb1", FSType: "ext4", Size: 100},
-			{Path: "/dev/sdb2", FSType: "swap"},
-			{Path: "/dev/sdb3"},
-		}},
-		{Name: "sdc", Path: "/dev/sdc", FSType: "exfat", Size: 64}, // no partition table
-		{Name: "sdd", Path: "/dev/sdd", Parts: []Part{{Path: "/dev/sdd1", FSType: "ntfs"}}},
-	}
-	got := MountableVolumes(disks, func(d Disk) bool { return d.Path == "/dev/sdd" })
-	var paths []string
-	for _, v := range got {
-		paths = append(paths, v.Path)
-	}
-	if len(paths) != 2 || paths[0] != "/dev/sdb1" || paths[1] != "/dev/sdc" {
-		t.Fatalf("%v", paths)
+func TestMountable(t *testing.T) {
+	for fs, want := range map[string]bool{"ext4": true, "vfat": true, "ntfs": true,
+		"swap": false, "crypto_LUKS": false, "LVM2_member": false, "": false} {
+		if ok, why := Mountable(fs); ok != want || (!ok && why == "") {
+			t.Errorf("Mountable(%q) = %v %q", fs, ok, why)
+		}
 	}
 	if MountDir("/dev/sdb1") != "/mnt/ddeck/sdb1" {
 		t.Error(MountDir("/dev/sdb1"))
