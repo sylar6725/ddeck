@@ -15,8 +15,13 @@ import (
 )
 
 func TestIsReadError(t *testing.T) {
-	if !IsReadError("dd: error reading '/dev/sda': Input/output error") {
-		t.Error("read error not recognized")
+	for _, l := range []string{
+		"dd: error reading '/dev/sda': Input/output error",
+		"gnudd: error reading '/dev/sda': Input/output error", // Ubuntu 26.04
+	} {
+		if !IsReadError(l) {
+			t.Errorf("read error not recognized: %s", l)
+		}
 	}
 	if IsReadError("1024 bytes (1.0 kB) copied, 1 s, 1 kB/s") {
 		t.Error("progress line taken as a read error")
@@ -47,7 +52,7 @@ func TestOptimizeModes(t *testing.T) {
 	}
 
 	rz := Optimize(disk.NewImage("/mnt/x/dd-sda.img.zst", 1000), dst)
-	if cmd := rz.Command(); !strings.HasPrefix(cmd, "zstd -dc /mnt/x/dd-sda.img.zst | dd of=/dev/sdb") || strings.Contains(cmd, "if=") {
+	if cmd := rz.Command(); !strings.HasPrefix(cmd, "zstd -dc /mnt/x/dd-sda.img.zst | "+ddName()+" of=/dev/sdb") || strings.Contains(cmd, "if=") {
 		t.Errorf("compressed restore: %s", cmd)
 	}
 }
@@ -196,5 +201,19 @@ func TestCompressedBackupRestore(t *testing.T) {
 	}
 	if got, _ := os.ReadFile(out); !bytes.Equal(got, data) {
 		t.Fatal("restored data differs")
+	}
+}
+
+func TestIsGNUVersion(t *testing.T) {
+	cases := map[string]bool{
+		"dd (GNU coreutils) 9.4\nCopyright (C) 2023 Free Software Foundation, Inc.":                                  true,
+		"dd (coreutils) 9.7\nPackaged by Ubuntu (9.7-3ubuntu2.1)\nCopyright (C) 2025 Free Software Foundation, Inc.": true,
+		"dd (uutils coreutils) 0.10.0": false,
+		"BusyBox v1.36.1":              false,
+	}
+	for out, want := range cases {
+		if isGNUVersion(out) != want {
+			t.Errorf("%q: want %v", out, want)
+		}
 	}
 }

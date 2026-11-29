@@ -104,6 +104,8 @@ Requires Go ≥ 1.22. From Windows, macOS or Linux:
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags=-s -o ddeck .
 ```
 
+The version shown next to the title is `dev` for such a build; add `-X ddeck/internal/version.Version=v1.1.0` to `-ldflags` to set it (release binaries have it).
+
 This produces a static binary with no dependencies. The target machine only needs `lsblk` and GNU `dd`. On Ubuntu releases that ship the Rust rewrite of coreutils (uutils) as `dd`, ddeck uses `gnudd` (package `gnu-coreutils`) instead; without GNU `dd`, it refuses to copy, because uutils `dd` produced a wrong copy while reporting success. Optional: `zstd` (compressed images), `systemd-inhibit` (sleep blocking), `notify-send` (notifications).
 
 Ready-made binaries are on the [Releases](https://github.com/sylar6725/ddeck/releases) page.

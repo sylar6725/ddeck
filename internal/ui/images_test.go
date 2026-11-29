@@ -12,6 +12,7 @@ import (
 
 	"ddeck/internal/dd"
 	"ddeck/internal/disk"
+	"ddeck/internal/version"
 )
 
 func key(s string) tea.KeyMsg {
@@ -225,5 +226,15 @@ func TestUutilsDDBlocks(t *testing.T) {
 	}
 	if v := checkSize(t, m, "uutils"); !strings.Contains(v, "GNU dd not found") {
 		t.Error("missing explanation")
+	}
+}
+
+func TestHeaderShowsVersion(t *testing.T) {
+	old := version.Version
+	defer func() { version.Version = old }()
+	version.Version = "v9.8.7"
+	m := testModel()
+	if v := checkSize(t, m, "header"); !strings.Contains(v, "ddeck v9.8.7 — disk cloning") {
+		t.Error("version missing from the title")
 	}
 }

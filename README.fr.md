@@ -106,6 +106,8 @@ Il faut Go ≥ 1.22. Depuis Windows, macOS ou Linux :
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags=-s -o ddeck .
 ```
 
+La version affichée à côté du titre est `dev` pour une telle compilation ; ajoutez `-X ddeck/internal/version.Version=v1.1.0` à `-ldflags` pour la fixer (les binaires des Releases l'ont).
+
 On obtient un binaire statique sans dépendances. Il faut juste `lsblk` et GNU `dd` sur la machine cible. Sur les Ubuntu qui fournissent la réécriture en Rust des coreutils (uutils) comme `dd`, ddeck utilise `gnudd` (paquet `gnu-coreutils`) ; sans GNU `dd`, il refuse de copier, car le `dd` uutils a produit une copie fausse en annonçant un succès. En option : `zstd` (images compressées), `systemd-inhibit` (blocage de la veille), `notify-send` (notifications).
 
 Des binaires prêts à l'emploi sont sur la page [Releases](https://github.com/sylar6725/ddeck/releases).
