@@ -19,9 +19,7 @@ jobs:
         run: |
           readlink -f "$(command -v dd)"
           dd --version | head -1 || true
-          ls -l /usr/bin/gnudd /usr/lib/cargo/bin/coreutils/dd /usr/bin/*dd 2>/dev/null || true
-          gnudd --version; echo "exit $?"
-          sudo sh -c 'echo "PATH=$PATH"; command -v gnudd; gnudd --version | head -1'
+          gnudd --version 2>/dev/null | head -1 || true
       - name: Install zstd
         run: command -v zstd || (sudo apt-get update && sudo apt-get install -y zstd)
       - name: Vet

@@ -14,6 +14,7 @@ import (
 	"ddeck/internal/disk"
 	"ddeck/internal/i18n"
 	"ddeck/internal/power"
+	"ddeck/internal/version"
 )
 
 // tr returns en or fr depending on the active language.
@@ -569,7 +570,7 @@ func (m *Model) View() string {
 }
 
 func (m *Model) renderHeader(w int) string {
-	left := sHeader.Render(tr("ddeck — disk cloning", "ddeck — clonage de disques"))
+	left := sHeader.Render("ddeck " + version.Version + tr(" — disk cloning", " — clonage de disques"))
 	if m.status != "" {
 		left += "  " + m.status
 	}

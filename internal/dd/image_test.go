@@ -198,3 +198,17 @@ func TestCompressedBackupRestore(t *testing.T) {
 		t.Fatal("restored data differs")
 	}
 }
+
+func TestIsGNUVersion(t *testing.T) {
+	cases := map[string]bool{
+		"dd (GNU coreutils) 9.4\nCopyright (C) 2023 Free Software Foundation, Inc.":                                  true,
+		"dd (coreutils) 9.7\nPackaged by Ubuntu (9.7-3ubuntu2.1)\nCopyright (C) 2025 Free Software Foundation, Inc.": true,
+		"dd (uutils coreutils) 0.10.0": false,
+		"BusyBox v1.36.1":              false,
+	}
+	for out, want := range cases {
+		if isGNUVersion(out) != want {
+			t.Errorf("%q: want %v", out, want)
+		}
+	}
+}

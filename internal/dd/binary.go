@@ -20,7 +20,17 @@ var (
 // isGNU tells whether the command is GNU dd.
 func isGNU(name string) bool {
 	out, err := exec.Command(name, "--version").Output()
-	return err == nil && strings.Contains(strings.SplitN(string(out), "\n", 2)[0], "GNU coreutils")
+	return err == nil && isGNUVersion(string(out))
+}
+
+// isGNUVersion reads the output of dd --version. Ubuntu's gnudd prints
+// "dd (coreutils) 9.7" without "GNU", but names the Free Software Foundation;
+// uutils prints "dd (uutils coreutils) 0.10.0".
+func isGNUVersion(out string) bool {
+	if strings.Contains(out, "uutils") {
+		return false
+	}
+	return strings.Contains(out, "GNU coreutils") || strings.Contains(out, "Free Software Foundation")
 }
 
 func resolveBinary() {
