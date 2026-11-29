@@ -47,7 +47,7 @@ func TestOptimizeModes(t *testing.T) {
 	}
 
 	rz := Optimize(disk.NewImage("/mnt/x/dd-sda.img.zst", 1000), dst)
-	if cmd := rz.Command(); !strings.HasPrefix(cmd, "zstd -dc /mnt/x/dd-sda.img.zst | dd of=/dev/sdb") || strings.Contains(cmd, "if=") {
+	if cmd := rz.Command(); !strings.HasPrefix(cmd, "zstd -dc /mnt/x/dd-sda.img.zst | "+ddName()+" of=/dev/sdb") || strings.Contains(cmd, "if=") {
 		t.Errorf("compressed restore: %s", cmd)
 	}
 }
