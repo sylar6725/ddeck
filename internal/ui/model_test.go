@@ -149,3 +149,20 @@ func TestSystemDiskRefused(t *testing.T) {
 		t.Fatal("the system disk must be refused as destination")
 	}
 }
+
+func TestRescanStatusEnds(t *testing.T) {
+	m := testModel()
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("r")})
+	if !strings.Contains(m.status, "Detecting") {
+		t.Fatalf("status %q", m.status)
+	}
+	m.Update(scanMsg{disks: m.disks, content: m.content})
+	if strings.Contains(m.status, "Detecting") || !strings.Contains(m.status, "3 disks detected") {
+		t.Fatalf("status after the scan: %q", m.status)
+	}
+	m.status = "Copy #1 canceled."
+	m.Update(scanMsg{disks: m.disks, content: m.content}) // automatic rescan: status kept
+	if m.status != "Copy #1 canceled." {
+		t.Fatalf("automatic rescan changed the status: %q", m.status)
+	}
+}

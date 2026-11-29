@@ -53,6 +53,7 @@ type Model struct {
 	content  map[string]disk.Content
 	scanning bool
 	scanErr  error
+	asked    bool // the user pressed r: report the end of the scan in the status line
 
 	state, prev    state
 	srcCur, dstCur int
@@ -191,6 +192,14 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case scanMsg:
 		m.scanning = false
 		m.scanErr = msg.err
+		if m.asked {
+			m.asked = false
+			if msg.err != nil {
+				m.status = sRed.Render(tr("Detection failed: ", "Échec de la détection : ") + msg.err.Error())
+			} else {
+				m.status = sGreen.Render(fmt.Sprintf(tr("%d disks detected.", "%d disques détectés."), len(msg.disks)))
+			}
+		}
 		m.disks = msg.disks
 		m.content = msg.content
 		if m.src != nil && !m.src.IsImage() {
@@ -363,7 +372,7 @@ func (m *Model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "q":
 		return m.askQuit()
 	case "r":
-		m.status = tr("Detecting disks…", "Détection des disques…")
+		m.status, m.asked = tr("Detecting disks…", "Détection des disques…"), true
 		return m, m.rescan()
 	case "tab":
 		if m.state == stJobs {
