@@ -70,7 +70,7 @@ The interface is in English by default. Press `l` (or `F2`) at any time to switc
 
 The last row of each list opens a file browser:
 
-- **Destination → 📄 Save to an image file…**: browse folders, then pick **[ Save here ]**. The browser also lists partitions that are not mounted: press Enter on one to mount it under `/mnt/ddeck/` and save there. ddeck unmounts it by itself at the end of the copy (and when you quit).
+- **Destination → 📄 Save to an image file…**: browse folders, then pick **[ Save here ]**. The browser also lists partitions that are not mounted: press Enter on one to mount it under `/mnt/ddeck/` and save there. ddeck unmounts it by itself at the end of the copy (and when you quit). It also lists empty disks (no partition, nothing but zeros where ddeck looked): press Enter, then Y, and ddeck creates a GPT table with one ext4 partition over the whole disk (labelled `ddeck`, needs `sfdisk` and `mkfs.ext4`), mounts it and opens it.
 - **Name of the image**: `dd-<model>-<YYYYMMDD>.img`, `dd-<source>-<destination>.img` (the disk being saved, then the disk that receives the file, e.g. `dd-sda-sdb.img`), or a name of your own.
 - **Compression**: ddeck asks whether to compress with zstd (`.img.zst`). Empty space takes almost nothing once compressed. Without zstd installed, the image is not compressed.
 - **Info file**: next to the image, `<image>.txt` describes the original disk: model, serial number, size, sectors, partition table and partitions (`lsblk`), the `dd` command, compression, read errors, and the SHA-256 of the disk data (computed during the copy, without reading the image again). If the backup fails or is canceled, it is marked `INCOMPLETE`.
@@ -129,7 +129,7 @@ sudo ./ddeck
 | l / F2  | switch language English ⇄ French (`F2` also works while typing `YES`) |
 | q       | quit (asks first if copies are running) |
 
-In the file browser: Enter or → opens a folder, picks a file or mounts a partition, ← or Backspace goes to the parent folder, `u` unmounts a partition ddeck mounted, Esc goes back.
+In the file browser: Enter or → opens a folder, picks a file, mounts a partition or partitions an empty disk, ← or Backspace goes to the parent folder, `u` unmounts a partition ddeck mounted, Esc goes back.
 
 ## Safe testing with loop devices
 
@@ -153,10 +153,11 @@ cmp src.img dst.img && echo identical
 go vet ./... && go test ./...
 ```
 
-End-to-end tests on real block devices (loop devices, a disk size that is not a multiple of `bs`, bad sectors simulated with `dmsetup`) need root:
+End-to-end tests on real block devices (loop devices, a disk size that is not a multiple of `bs`, bad sectors simulated with `dmsetup`, partitioning an empty disk) need root:
 
 ```
 go test -tags e2e -c -o dde2e.test ./internal/dd/ && sudo ./dde2e.test -test.v
+go test -tags e2e -c -o diske2e.test ./internal/disk/ && sudo ./diske2e.test -test.v
 ```
 
 GitHub Actions runs all of them on every push, and builds the release binary for every `v*` tag.

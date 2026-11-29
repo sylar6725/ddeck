@@ -30,5 +30,7 @@ jobs:
         run: |
           go test -tags e2e -c -o dde2e.test ./internal/dd/
           sudo ./dde2e.test -test.v -test.run E2E
+          go test -tags e2e -c -o diske2e.test ./internal/disk/
+          sudo ./diske2e.test -test.v -test.run E2E
       - name: Build
         run: CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags=-s -o ddeck .

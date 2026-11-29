@@ -79,6 +79,9 @@ type Model struct {
 	freeSpace func(dir string) (int64, error)
 	hold      func() bool
 	release   func()
+
+	hasFormatTools func() bool
+	prepareDisk    func(dev string) (part, dir string, err error)
 }
 
 // New creates the model.
@@ -99,6 +102,9 @@ func New(isRoot bool) *Model {
 		freeSpace: disk.FreeSpace,
 		hold:      power.Hold,
 		release:   power.Release,
+
+		hasFormatTools: disk.HasFormatTools,
+		prepareDisk:    prepareDisk,
 	}
 }
 
@@ -227,6 +233,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.endJob(j)
 		}
 		return m, m.rescan()
+
+	case formatDoneMsg:
+		return m, m.formatDone(msg)
 
 	case tea.KeyMsg:
 		return m.handleKey(msg)
@@ -611,8 +620,15 @@ func (m *Model) renderHelp(w int) string {
 				tr("N/Esc", "N/Échap"), back, "l", lang)
 		}
 	case stBrowse:
-		s = help("↑/↓", tr("move", "naviguer"), tr("Enter/→", "Entrée/→"), tr("open / choose / mount", "ouvrir / choisir / monter"),
-			"←", tr("parent folder", "dossier parent"), "u", tr("unmount", "démonter"), esc, back, "l", lang)
+		switch {
+		case m.browse.formatting != "":
+			s = help("l", lang)
+		case m.browse.format != "":
+			s = help(tr("Y", "O"), tr("create the ext4 partition", "créer la partition ext4"), tr("N/Esc", "N/Échap"), tr("cancel", "annuler"), "l", lang)
+		default:
+			s = help("↑/↓", tr("move", "naviguer"), tr("Enter/→", "Entrée/→"), tr("open / choose / mount", "ouvrir / choisir / monter"),
+				"←", tr("parent folder", "dossier parent"), "u", tr("unmount", "démonter"), esc, back, "l", lang)
+		}
 	case stName:
 		if m.naming.editing {
 			s = help(tr("Enter", "Entrée"), tr("use this name", "utiliser ce nom"), esc, back, "F2", lang)

@@ -25,6 +25,7 @@ const (
 	bkSaveHere bkind = iota
 	bkMount          // shortcut to a mounted filesystem
 	bkVolume         // unmounted partition ddeck can mount
+	bkBlank          // empty disk ddeck can partition (ext4) to hold the image
 	bkParent
 	bkDir
 	bkFile
@@ -47,6 +48,15 @@ type browseState struct {
 	err     string
 	free    int64
 	hasFree bool
+
+	format     string // empty disk waiting for the user's go-ahead to partition it
+	formatting string // empty disk being partitioned
+}
+
+// formatDoneMsg ends the partitioning of an empty disk.
+type formatDoneMsg struct {
+	dev, part, dir string
+	err            error
 }
 
 // openBrowser shows the file browser, starting in the current directory.
@@ -81,6 +91,7 @@ func (m *Model) loadDir(dir string) {
 	}
 	out = append(out, m.mountShortcuts()...)
 	out = append(out, m.volumeEntries()...)
+	out = append(out, m.blankEntries()...)
 	if dir != "/" {
 		out = append(out, bentry{kind: bkParent, name: "..", path: filepath.Dir(dir)})
 	}
@@ -149,9 +160,37 @@ func (m *Model) volumeEntries() []bentry {
 	return out
 }
 
+// blankEntries lists empty disks that can receive an ext4 partition for the image.
+func (m *Model) blankEntries() []bentry {
+	if m.browse.mode != browseBackup {
+		return nil
+	}
+	var out []bentry
+	for _, d := range m.disks {
+		if (m.src != nil && d.Path == m.src.Path) || m.busy(d.Path) || d.IsSystem() || !disk.Blank(d, m.content[d.Path]) {
+			continue
+		}
+		out = append(out, bentry{kind: bkBlank, name: d.Path, path: d.Path, size: d.Size,
+			note: d.Kind().String() + "  " + humanBytes(d.Size) + "  " + d.Label()})
+	}
+	return out
+}
+
 func (m *Model) handleBrowseKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	b := &m.browse
 	key := k.String()
+	if b.formatting != "" {
+		return m, nil // wait for the partition
+	}
+	if b.format != "" {
+		switch key {
+		case "y", "Y", "o", "O", "enter":
+			return m, m.formatBlank(b.format)
+		case "n", "N", "esc":
+			b.format = ""
+		}
+		return m, nil
+	}
 	var cur *bentry
 	if b.cur < len(b.entries) {
 		cur = &b.entries[b.cur]
@@ -198,6 +237,12 @@ func (m *Model) handleBrowseKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.loadDir(cur.path)
 		case bkVolume:
 			return m, m.mountVolume(cur.path)
+		case bkBlank:
+			if !m.hasFormatTools() {
+				m.status = sRed.Render(tr("sfdisk and mkfs.ext4 are needed to partition ", "sfdisk et mkfs.ext4 sont nécessaires pour partitionner ") + cur.path)
+				break
+			}
+			b.format = cur.path
 		case bkFile:
 			m.pickImage(cur.path)
 		}
@@ -216,6 +261,42 @@ func (m *Model) mountVolume(dev string) tea.Cmd {
 	delete(m.parked, dir)
 	m.status = sGreen.Render(dev + tr(" mounted on ", " monté sur ") + dir)
 	m.loadDir(dir)
+	return m.rescan()
+}
+
+// formatBlank partitions an empty disk (GPT, one ext4 partition), mounts it,
+// then opens it in the browser (formatDoneMsg).
+func (m *Model) formatBlank(dev string) tea.Cmd {
+	m.browse.format, m.browse.formatting = "", dev
+	m.status = sCyan.Render(tr("Creating an ext4 partition on ", "Création d'une partition ext4 sur ") + dev + "…")
+	prepare := m.prepareDisk
+	return func() tea.Msg {
+		part, dir, err := prepare(dev)
+		return formatDoneMsg{dev: dev, part: part, dir: dir, err: err}
+	}
+}
+
+// prepareDisk partitions, formats and mounts an empty disk.
+func prepareDisk(dev string) (part, dir string, err error) {
+	if part, err = disk.Format(dev); err != nil {
+		return "", "", err
+	}
+	dir, err = disk.Mount(part, false)
+	return part, dir, err
+}
+
+func (m *Model) formatDone(msg formatDoneMsg) tea.Cmd {
+	m.browse.formatting = ""
+	if msg.err != nil {
+		m.status = sRed.Render(tr("Cannot prepare ", "Impossible de préparer ") + msg.dev + " : " + msg.err.Error())
+		return m.rescan()
+	}
+	m.mounts[msg.dir] = msg.part
+	delete(m.parked, msg.dir)
+	m.status = sGreen.Render(tr("ext4 partition created: ", "Partition ext4 créée : ") + msg.part + tr(", mounted on ", ", montée sur ") + msg.dir)
+	if m.state == stBrowse {
+		m.loadDir(msg.dir)
+	}
 	return m.rescan()
 }
 
@@ -280,6 +361,16 @@ func (m *Model) renderBrowse(w, h int) string {
 	if b.err != "" {
 		lines = append(lines, sRed.Render(b.err))
 	}
+	if d := m.findDisk(b.format); b.format != "" && d != nil {
+		lines = append(lines, "",
+			sOrange.Render(tr("⚠ ", "⚠ ")+b.format+tr(" is empty: an ext4 partition will be created over the whole disk (",
+				" est vide : une partition ext4 va être créée sur tout le disque (")+humanBytes(d.Size)+
+				tr(") to store the image.", ") pour enregistrer l'image.")),
+			sKey.Render(tr("[Y]", "[O]"))+tr(" create the partition    ", " créer la partition    ")+sKey.Render(tr("[Esc]", "[Échap]"))+tr(" cancel", " annuler"))
+	}
+	if b.formatting != "" {
+		lines = append(lines, "", sCyan.Render(tr("⏳ Creating the ext4 partition on ", "⏳ Création de la partition ext4 sur ")+b.formatting+"…"))
+	}
 	lines = append(lines, "")
 
 	ih := h - 2 - len(lines)
@@ -314,6 +405,9 @@ func (m *Model) renderBentry(e bentry, selected bool) string {
 	case bkVolume:
 		return marker + "💽 " + style.Render(e.name) + "  " + sDim.Render(e.note) + "  " +
 			sYellow.Render(tr("[not mounted: Enter to mount]", "[non monté : Entrée pour monter]"))
+	case bkBlank:
+		return marker + "💽 " + style.Render(e.name) + "  " + sDim.Render(e.note) + "  " +
+			sYellow.Render(tr("[empty: Enter to create an ext4 partition]", "[vide : Entrée pour créer une partition ext4]"))
 	case bkParent:
 		return marker + style.Render("..")
 	case bkDir:

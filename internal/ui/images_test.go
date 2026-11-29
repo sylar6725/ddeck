@@ -238,3 +238,63 @@ func TestHeaderShowsVersion(t *testing.T) {
 		t.Error("version missing from the title")
 	}
 }
+
+func TestBlankDiskGetsExt4(t *testing.T) {
+	m := testModel()
+	src := m.disks[0]
+	m.src, m.state = &src, stDest
+	m.content["/dev/sdc"] = disk.Content{Checked: true} // sdc: no partition, only zeros
+	var prepared string
+	m.hasFormatTools = func() bool { return true }
+	m.prepareDisk = func(dev string) (string, string, error) {
+		prepared = dev
+		return dev + "1", t.TempDir(), nil
+	}
+	m.openBrowser(browseBackup)
+	at := -1
+	for i, e := range m.browse.entries {
+		if e.kind == bkBlank && e.path == src.Path {
+			t.Fatal("the source disk is offered")
+		}
+		if e.kind == bkBlank && e.path == "/dev/sdc" {
+			at = i
+		}
+	}
+	if at == -1 {
+		t.Fatal("empty disk not offered")
+	}
+	if v := checkSize(t, m, "blank entry"); !strings.Contains(v, "Enter to create an ext4 partition") {
+		t.Error("hint missing")
+	}
+	m.browse.cur = at
+	m.Update(key("enter"))
+	if m.browse.format != "/dev/sdc" {
+		t.Fatal("Enter must ask before partitioning")
+	}
+	if v := checkSize(t, m, "format confirm"); !strings.Contains(v, "an ext4 partition will be created") {
+		t.Error("warning missing")
+	}
+	m.Update(key("esc"))
+	if m.browse.format != "" || m.state != stBrowse || prepared != "" {
+		t.Fatal("Esc must cancel without partitioning")
+	}
+	m.Update(key("enter"))
+	_, cmd := m.Update(key("y"))
+	if cmd == nil || m.browse.formatting != "/dev/sdc" || !m.busy("/dev/sdc") {
+		t.Fatal("y must start partitioning")
+	}
+	m.Update(cmd())
+	if prepared != "/dev/sdc" || m.browse.formatting != "" || m.mounts[m.browse.dir] != "/dev/sdc1" {
+		t.Fatalf("prepared %q dir %s mounts %v status %s", prepared, m.browse.dir, m.mounts, m.status)
+	}
+
+	// Never the source disk, never in the restore browser.
+	m.content[src.Path] = disk.Content{Checked: true}
+	m.disks[0].Parts, m.disks[0].PTType = nil, ""
+	m.openBrowser(browseRestore)
+	for _, e := range m.browse.entries {
+		if e.kind == bkBlank {
+			t.Fatal("restore browser offers to partition a disk")
+		}
+	}
+}

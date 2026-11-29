@@ -72,7 +72,7 @@ Les captures ci-dessous sont en anglais, la langue par défaut ; la touche `l` p
 
 La dernière ligne de chaque liste ouvre un navigateur de fichiers :
 
-- **Destination → 📄 Sauvegarder dans une image…** : on parcourt les dossiers, puis on choisit **[ Enregistrer ici ]**. Le navigateur liste aussi les partitions non montées : Entrée sur l'une d'elles la monte dans `/mnt/ddeck/` pour y enregistrer l'image. ddeck la démonte tout seul à la fin de la copie (et en quittant).
+- **Destination → 📄 Sauvegarder dans une image…** : on parcourt les dossiers, puis on choisit **[ Enregistrer ici ]**. Le navigateur liste aussi les partitions non montées : Entrée sur l'une d'elles la monte dans `/mnt/ddeck/` pour y enregistrer l'image. ddeck la démonte tout seul à la fin de la copie (et en quittant). Il liste aussi les disques vides (aucune partition, que des zéros là où ddeck a regardé) : Entrée, puis O, et ddeck crée une table GPT avec une partition ext4 sur tout le disque (étiquette `ddeck`, nécessite `sfdisk` et `mkfs.ext4`), la monte et l'ouvre.
 - **Nom de l'image** : `dd-<modèle>-<AAAAMMJJ>.img`, `dd-<source>-<destination>.img` (le disque sauvegardé, puis le disque qui reçoit le fichier, par ex. `dd-sda-sdb.img`), ou un nom personnalisé.
 - **Compression** : ddeck demande s'il faut compresser avec zstd (`.img.zst`). L'espace vide ne prend presque rien une fois compressé. Si zstd n'est pas installé, l'image n'est pas compressée.
 - **Fichier d'info** : à côté de l'image, `<image>.txt` décrit le disque d'origine : modèle, numéro de série, taille, secteurs, table de partitions et partitions (`lsblk`), commande `dd`, compression, erreurs de lecture, et l'empreinte SHA-256 des données du disque (calculée pendant la copie, sans relire l'image). Si la sauvegarde échoue ou est annulée, il est marqué `INCOMPLETE`.
@@ -131,7 +131,7 @@ sudo ./ddeck
 | l / F2  | changer de langue anglais ⇄ français (`F2` marche aussi pendant la saisie de `OUI`) |
 | q       | quitter (confirmation demandée si des copies tournent) |
 
-Dans le navigateur de fichiers : Entrée ou → ouvre un dossier, choisit un fichier ou monte une partition, ← ou Retour arrière remonte au dossier parent, `u` démonte une partition montée par ddeck, Échap revient en arrière.
+Dans le navigateur de fichiers : Entrée ou → ouvre un dossier, choisit un fichier, monte une partition ou partitionne un disque vide, ← ou Retour arrière remonte au dossier parent, `u` démonte une partition montée par ddeck, Échap revient en arrière.
 
 ## Tester sans risque (loop devices)
 
@@ -155,10 +155,11 @@ cmp src.img dst.img && echo identiques
 go vet ./... && go test ./...
 ```
 
-Les tests de bout en bout sur de vrais périphériques bloc (loop devices, taille de disque qui n'est pas un multiple de `bs`, secteurs défectueux simulés avec `dmsetup`) demandent les droits root :
+Les tests de bout en bout sur de vrais périphériques bloc (loop devices, taille de disque qui n'est pas un multiple de `bs`, secteurs défectueux simulés avec `dmsetup`, partitionnement d'un disque vide) demandent les droits root :
 
 ```
 go test -tags e2e -c -o dde2e.test ./internal/dd/ && sudo ./dde2e.test -test.v
+go test -tags e2e -c -o diske2e.test ./internal/disk/ && sudo ./diske2e.test -test.v
 ```
 
 GitHub Actions les lance tous à chaque push, et compile le binaire de la Release à chaque tag `v*`.
