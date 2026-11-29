@@ -18,10 +18,18 @@ func testModel() *Model {
 	src := disk.Disk{Name: "nvme0n1", Path: "/dev/nvme0n1", Type: "disk", Tran: "nvme", Model: "Samsung 980", Size: 500e9}
 	dst := disk.Disk{Name: "sdb", Path: "/dev/sdb", Type: "disk", Tran: "usb", Model: "Kingston", Size: 512e9}
 	small := disk.Disk{Name: "sdc", Path: "/dev/sdc", Type: "disk", Tran: "usb", Size: 8e9}
-	m.Update(scanMsg{disks: []disk.Disk{src, dst, small}, content: map[string]disk.Content{
+	disks := []disk.Disk{src, dst, small}
+	m.Update(scanMsg{disks: disks, content: map[string]disk.Content{
 		src.Path: {Checked: true, PTType: "gpt", FSTypes: []string{"ext4"}},
 		dst.Path: {Checked: true},
 	}})
+	// No system access in tests.
+	m.listDisks = func() ([]disk.Disk, error) { return disks, nil }
+	m.notify = func(string) {}
+	m.hasZstd = func() bool { return true }
+	m.disksOf = func(string) []string { return nil }
+	m.freeSpace = func(string) (int64, error) { return 1e15, nil }
+	m.hold, m.release = func() bool { return true }, func() {}
 	return m
 }
 

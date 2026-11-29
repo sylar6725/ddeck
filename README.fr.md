@@ -18,6 +18,10 @@ L'interface est en anglais par défaut. Appuyez sur `l` (ou `F2`) à tout moment
 - **De bons réglages sans être expert** : la taille de bloc et les options sont choisies selon le matériel. Les copies vont plus vite qu'avec le bloc de 512 octets par défaut de `dd`, et les données sont réellement écrites sur le disque (`conv=fsync`) avant que ddeck annonce « terminée ».
 - **Une vraie progression** : pourcentage, vitesse, temps restant (ETA) et durée écoulée, au lieu du simple compteur d'octets de `dd`. Grâce à `oflag=direct`, la progression montre ce qui est réellement écrit, pas ce qui attend dans le cache.
 - **Plusieurs clonages en même temps** : on lance une copie, puis une autre aussitôt, et on les suit toutes dans la même fenêtre. Les disques déjà utilisés ne peuvent pas être choisis deux fois.
+- **Copies vérifiées** : à la demande, ddeck relit les deux côtés une fois la copie finie et confirme qu'ils sont identiques, ou montre où ils diffèrent.
+- **Images disque** : sauvegarder un disque dans un fichier `.img` (compressé avec zstd si on veut) et le restaurer plus tard, avec à côté un fichier texte qui décrit le disque d'origine.
+- **Les secteurs défectueux n'arrêtent pas la copie** : les blocs illisibles sont remplis de zéros, comptés et signalés, au lieu que `dd` abandonne en cours de route.
+- **Les longues copies sont protégées** : l'ordinateur ne peut pas se mettre en veille pendant une copie, et un bip et une notification bureau signalent la fin.
 - **Annulation propre** : on annule une copie (`x`) sans arrêter les autres. Quitter pendant des copies demande d'abord une confirmation.
 - **Transparent** : la commande `dd` exacte est affichée avant chaque copie. On sait ce qui va tourner, et on peut la réutiliser dans un script.
 - **Facile à déployer** : un seul binaire statique, sans dépendances. La machine cible n'a besoin que de `lsblk` et `dd`, présents sur presque tous les Linux. Sans root, ddeck fonctionne quand même en lecture seule pour examiner les disques.
@@ -31,6 +35,9 @@ L'interface est en anglais par défaut. Appuyez sur `l` (ou `F2`) à tout moment
 - **Blocages sans possibilité de forcer** : lancement sans root, destination montée, destination trop petite, ou destination qui est le disque système.
 - **Options de `dd` adaptées au matériel** : c'est le disque le plus lent qui fixe la taille de bloc (voir le tableau ci-dessous).
 - **Plusieurs copies en même temps** : une fois une copie lancée, on revient au choix de la source. Les disques déjà pris par une copie ne sont plus sélectionnables.
+- **Vérification** : `v` dans l'écran de confirmation pour vérifier après la copie, ou `v` sur une copie du cadre Copies : pendant la copie, la vérification est programmée ; une fois la copie finie, elle est lancée tout de suite. La vérification relit les deux côtés : elle dure à peu près autant que la copie.
+- **Mise en veille bloquée** pendant les copies et les vérifications (via `systemd-inhibit`, s'il est présent). L'en-tête affiche `veille bloquée`.
+- **Signal de fin** : un bip du terminal et une notification bureau (`notify-send`, affichée dans la session de l'utilisateur qui a lancé `sudo`). Sans bureau, par exemple en SSH, il reste le bip.
 
 ## Déroulement
 
@@ -61,6 +68,26 @@ Les captures ci-dessous sont en anglais, la langue par défaut ; la touche `l` p
 
    ![Une copie en cours, avec progression, vitesse, ETA et durée écoulée](screenshot/two-copies-fr.png)
 
+## Images disque
+
+La dernière ligne de chaque liste ouvre un navigateur de fichiers :
+
+- **Destination → 📄 Sauvegarder dans une image…** : on parcourt les dossiers, puis on choisit **[ Enregistrer ici ]**. Le navigateur liste aussi les partitions non montées : Entrée sur l'une d'elles la monte dans `/mnt/ddeck/` pour y enregistrer l'image. ddeck la démonte tout seul à la fin de la copie (et en quittant).
+- **Nom de l'image** : `dd-<modèle>-<AAAAMMJJ>.img`, `dd-<source>-<destination>.img` (le disque sauvegardé, puis le disque qui reçoit le fichier, par ex. `dd-sda-sdb.img`), ou un nom personnalisé.
+- **Compression** : ddeck demande s'il faut compresser avec zstd (`.img.zst`). L'espace vide ne prend presque rien une fois compressé. Si zstd n'est pas installé, l'image n'est pas compressée.
+- **Fichier d'info** : à côté de l'image, `<image>.txt` décrit le disque d'origine : modèle, numéro de série, taille, secteurs, table de partitions et partitions (`lsblk`), commande `dd`, compression, erreurs de lecture, et l'empreinte SHA-256 des données du disque (calculée pendant la copie, sans relire l'image). Si la sauvegarde échoue ou est annulée, il est marqué `INCOMPLETE`.
+- **Source → 📄 Restaurer depuis une image…** : on choisit un fichier `.img` ou `.img.zst` (ici, les partitions sont montées en lecture seule). La confirmation affiche ce que dit le fichier d'info sur le disque d'origine, et demande de taper `OUI` si l'image est marquée incomplète ou si la destination contient des données.
+
+Vérifications pour une sauvegarde : l'image ne peut pas être écrite sur le disque sauvegardé, il faut assez d'espace libre (pour une image compressée, ddeck avertit seulement), et écraser un fichier existant demande `OUI`.
+
+## Secteurs défectueux
+
+ddeck lance `dd` avec `conv=noerror,sync` : quand un bloc est illisible, `dd` continue et écrit des zéros à sa place. La copie se termine par `⚠ Terminée, N erreurs de lecture`, et le fichier d'info d'une image note ce nombre.
+
+Le compromis : `dd` remplace le bloc entier, donc un seul secteur illisible peut mettre à zéro jusqu'à `bs` octets (4 Mo pour un disque dur). Une vérification après une telle copie signalera une différence, ce qui est normal. Pour un disque qui lâche, préférez [`ddrescue`](https://www.gnu.org/software/ddrescue/), qui réessaie et cerne les zones abîmées.
+
+Quand la taille du disque n'est pas un multiple de `bs`, ddeck copie d'abord les blocs complets, puis la fin du disque secteur par secteur : le remplissage par des zéros ne déborde jamais au-delà de la fin d'une destination de même taille.
+
 ## Options dd selon le matériel
 
 | Le plus lent | bs  | Lecture directe |
@@ -69,7 +96,7 @@ Les captures ci-dessous sont en anglais, la langue par défaut ; la touche `l` p
 | SSD SATA     | 8M  | oui (si les deux disques sont SSD/NVMe) |
 | HDD/USB/SD   | 4M  | non             |
 
-Options toujours présentes : `iflag=fullblock oflag=direct conv=fsync status=progress`.
+Options toujours présentes : `iflag=fullblock conv=noerror,sync status=progress`, plus `oflag=direct conv=fsync` quand on écrit sur un disque. Pour une image, `dd` lit le disque et ddeck écrit le fichier (via `zstd` si elle est compressée) ; pour une restauration, `dd` lit le fichier (via `zstd -dc` si elle est compressée).
 
 ## Installation
 
@@ -79,7 +106,9 @@ Il faut Go ≥ 1.22. Depuis Windows, macOS ou Linux :
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags=-s -o ddeck .
 ```
 
-On obtient un binaire statique sans dépendances. Il faut juste `lsblk` et `dd` sur la machine cible.
+On obtient un binaire statique sans dépendances. Il faut juste `lsblk` et `dd` sur la machine cible. En option : `zstd` (images compressées), `systemd-inhibit` (blocage de la veille), `notify-send` (notifications).
+
+Des binaires prêts à l'emploi sont sur la page [Releases](https://github.com/sylar6725/ddeck/releases).
 
 ```
 sudo ./ddeck
@@ -93,11 +122,14 @@ sudo ./ddeck
 | Entrée  | valider |
 | Échap   | étape précédente |
 | Tab     | aller dans le cadre Copies et en revenir |
-| x       | annuler la copie sélectionnée (cadre Copies) |
+| v       | confirmation : vérifier après la copie · cadre Copies : vérifier (ou programmer la vérification d'une copie en cours) |
+| x       | annuler la copie ou la vérification sélectionnée (cadre Copies) |
 | d       | retirer une copie terminée de la liste |
 | r       | relancer la détection des disques |
 | l / F2  | changer de langue anglais ⇄ français (`F2` marche aussi pendant la saisie de `OUI`) |
 | q       | quitter (confirmation demandée si des copies tournent) |
+
+Dans le navigateur de fichiers : Entrée ou → ouvre un dossier, choisit un fichier ou monte une partition, ← ou Retour arrière remonte au dossier parent, `u` démonte une partition montée par ddeck, Échap revient en arrière.
 
 ## Tester sans risque (loop devices)
 
@@ -105,7 +137,7 @@ sudo ./ddeck
 truncate -s 512M src.img dst.img
 sudo losetup -fP --show src.img     # → /dev/loopX
 sudo losetup -fP --show dst.img     # → /dev/loopY
-sudo parted -s /dev/loopX mklabel gpt mkpart p ext4 1MiB 100%
+printf 'label: gpt\n,,L\n' | sudo sfdisk /dev/loopX
 sudo mkfs.ext4 /dev/loopXp1
 sudo ./ddeck                        # loopX → loopY
 cmp src.img dst.img && echo identiques
@@ -121,7 +153,16 @@ cmp src.img dst.img && echo identiques
 go vet ./... && go test ./...
 ```
 
+Les tests de bout en bout sur de vrais périphériques bloc (loop devices, taille de disque qui n'est pas un multiple de `bs`, secteurs défectueux simulés avec `dmsetup`) demandent les droits root :
+
+```
+go test -tags e2e -c -o dde2e.test ./internal/dd/ && sudo ./dde2e.test -test.v
+```
+
+GitHub Actions les lance tous à chaque push, et compile le binaire de la Release à chaque tag `v*`.
+
 - [internal/disk/](internal/disk/) : détection (`lsblk`) et inspection du contenu
 - [internal/dd/](internal/dd/) : choix des options et exécution de `dd`
 - [internal/ui/](internal/ui/) : interface Bubble Tea
 - [internal/i18n/](internal/i18n/) : langue courante (anglais/français)
+- [internal/power/](internal/power/) : blocage de la mise en veille pendant les copies

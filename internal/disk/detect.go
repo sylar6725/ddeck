@@ -22,6 +22,7 @@ const (
 	KindLoop
 	KindSSD
 	KindNVMe
+	KindImage // an image file, never the slowest side of a copy
 )
 
 func (k Kind) String() string {
@@ -38,6 +39,8 @@ func (k Kind) String() string {
 		return "SSD"
 	case KindNVMe:
 		return "NVMe"
+	case KindImage:
+		return "IMG"
 	}
 	return "?"
 }
@@ -72,6 +75,8 @@ type Disk struct {
 // Kind déduit la famille du disque.
 func (d Disk) Kind() Kind {
 	switch {
+	case d.IsImage():
+		return KindImage
 	case d.Type == "loop":
 		return KindLoop
 	case d.Tran == "nvme" || strings.HasPrefix(d.Name, "nvme"):

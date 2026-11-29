@@ -8,9 +8,11 @@ import (
 )
 
 // entry is one row of a disk list; a non-empty reason means it cannot be selected.
+// An image entry is the last row: "restore from / save to an image file".
 type entry struct {
 	d      disk.Disk
 	reason string
+	image  bool
 }
 
 func (m *Model) busy(path string) bool {
@@ -31,7 +33,7 @@ func (m *Model) sourceEntries() []entry {
 		}
 		out = append(out, e)
 	}
-	return out
+	return append(out, entry{image: true})
 }
 
 func (m *Model) destEntries() []entry {
@@ -53,6 +55,9 @@ func (m *Model) destEntries() []entry {
 			e.reason = tr("too small", "trop petit")
 		}
 		out = append(out, e)
+	}
+	if !m.src.IsImage() { // no image → image copies
+		out = append(out, entry{image: true})
 	}
 	return out
 }
@@ -108,6 +113,9 @@ func (m *Model) renderList(title string, entries []entry, cursor int, active, is
 }
 
 func (m *Model) renderEntry(e entry, selected, isDest bool) []string {
+	if e.image {
+		return m.renderImageEntry(selected, isDest)
+	}
 	d := e.d
 	marker := "  "
 	pathStyle := sBold
@@ -157,4 +165,42 @@ func (m *Model) renderEntry(e entry, selected, isDest bool) []string {
 	}
 	line2 := "    " + badge + "  " + sDim.Render(label)
 	return []string{line1, line2, ""}
+}
+
+// renderImageEntry draws the "image file" row at the bottom of a list.
+func (m *Model) renderImageEntry(selected, isDest bool) []string {
+	marker, style := "  ", sBold
+	if selected {
+		marker, style = sCursor.Render("▸ "), sCursor
+	}
+	title := tr("📄 Restore from an image file…", "📄 Restaurer depuis une image…")
+	hint := tr("browse folders: .img / .img.zst", "parcourir les dossiers : .img / .img.zst")
+	if isDest {
+		title = tr("📄 Save to an image file…", "📄 Sauvegarder dans une image…")
+		hint = tr("browse folders, mount a disk, compress or not", "parcourir les dossiers, monter un disque, compresser ou non")
+	} else if m.src != nil && m.src.IsImage() {
+		marker = sGreen.Render("✔ ")
+		hint = m.src.Name + "  " + humanBytes(m.src.Size)
+	}
+	return []string{marker + style.Render(title), "    " + sDim.Render(hint), ""}
+}
+
+// endName is how a copy end is shown: a device path, or 📄 and an image name.
+func endName(d disk.Disk) string {
+	if d.IsImage() {
+		return "📄 " + d.Name
+	}
+	return d.Path
+}
+
+// endDetail is the dim text after endName: model and size, or the image kind.
+func endDetail(d disk.Disk) string {
+	if d.IsImage() {
+		kind := tr("image", "image")
+		if d.Compressed() {
+			kind += " zstd"
+		}
+		return kind + ", " + humanBytes(d.Size)
+	}
+	return d.Label() + ", " + humanBytes(d.Size)
 }

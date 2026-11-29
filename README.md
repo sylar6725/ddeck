@@ -18,6 +18,10 @@ The interface is in English by default. Press `l` (or `F2`) at any time to switc
 - **Good settings, no expertise needed**: block size and flags are chosen for the hardware. Copies are faster than with `dd`'s default 512-byte block, and the data is really written to disk (`conv=fsync`) before ddeck says "done".
 - **Real progress**: percentage, speed, time remaining (ETA) and elapsed time, instead of `dd`'s raw byte counter. Because of `oflag=direct`, the progress shows what is really written, not what sits in the cache.
 - **Several clones at once**: start a copy, then another one right away, and follow them all in the same window. Disks already in use cannot be selected twice.
+- **Verified copies**: on request, ddeck reads both sides again once the copy is done and confirms they are identical, or shows where they differ.
+- **Disk images**: save a disk to an `.img` file (compressed with zstd if you want) and restore it later, with a text file describing the original disk next to the image.
+- **Bad sectors do not stop the copy**: unreadable blocks are filled with zeros, counted and reported, instead of `dd` giving up halfway.
+- **Long copies are safe**: the computer cannot go to sleep while a copy runs, and you get a beep and a desktop notification when it ends.
 - **Clean cancel**: cancel one copy (`x`) without stopping the others. Quitting while copies are running asks first.
 - **Transparent**: the exact `dd` command is shown before every copy. You know what will run and can reuse it in a script.
 - **Easy to deploy**: one static binary with no dependencies. The target machine only needs `lsblk` and `dd`, which nearly every Linux system already has. Without root, ddeck still runs in read-only mode to look at the disks.
@@ -31,6 +35,9 @@ The interface is in English by default. Press `l` (or `F2`) at any time to switc
 - **Hard blocks that cannot be overridden**: not running as root, destination mounted, destination too small, or destination is the system disk.
 - **`dd` options matched to the hardware**: the slower of the two disks sets the block size (see the table below).
 - **Several copies at once**: once a copy starts, you are back at source selection. Disks already used by a running copy cannot be selected.
+- **Verification**: press `v` in the confirmation dialog to verify after the copy, or `v` on a copy in the Copies panel: while it runs, it queues the verification; once it is done, it verifies it right away. Verifying reads both sides again, so it takes about as long as the copy.
+- **Sleep blocked** while copies or verifications run (through `systemd-inhibit`, when available). The header shows `sleep blocked`.
+- **End signal**: a terminal beep and a desktop notification (`notify-send`, shown in the session of the user who ran `sudo`). Without a desktop, for example over SSH, only the beep remains.
 
 ## Workflow
 
@@ -59,6 +66,26 @@ The interface is in English by default. Press `l` (or `F2`) at any time to switc
 
    ![Two copies running at the same time, interface in French](screenshot/two-copies-fr.png)
 
+## Disk images
+
+The last row of each list opens a file browser:
+
+- **Destination → 📄 Save to an image file…**: browse folders, then pick **[ Save here ]**. The browser also lists partitions that are not mounted: press Enter on one to mount it under `/mnt/ddeck/` and save there. ddeck unmounts it by itself at the end of the copy (and when you quit).
+- **Name of the image**: `dd-<model>-<YYYYMMDD>.img`, `dd-<source>-<destination>.img` (the disk being saved, then the disk that receives the file, e.g. `dd-sda-sdb.img`), or a name of your own.
+- **Compression**: ddeck asks whether to compress with zstd (`.img.zst`). Empty space takes almost nothing once compressed. Without zstd installed, the image is not compressed.
+- **Info file**: next to the image, `<image>.txt` describes the original disk: model, serial number, size, sectors, partition table and partitions (`lsblk`), the `dd` command, compression, read errors, and the SHA-256 of the disk data (computed during the copy, without reading the image again). If the backup fails or is canceled, it is marked `INCOMPLETE`.
+- **Source → 📄 Restore from an image file…**: pick an `.img` or `.img.zst` file (partitions are mounted read-only here). The confirmation shows what the info file says about the original disk, and asks you to type `YES` if the image is marked incomplete or the destination holds data.
+
+Safety checks for a backup: the image cannot be written on the disk being saved, there must be enough free space (for a compressed image, ddeck only warns), and overwriting an existing file needs `YES`.
+
+## Bad sectors
+
+ddeck runs `dd` with `conv=noerror,sync`: when a block cannot be read, `dd` goes on and writes zeros in its place. The copy ends as `⚠ Done, N read errors`, and the info file of an image records the count.
+
+The trade-off: `dd` replaces the whole block, so one bad sector can zero up to `bs` bytes (4 MB for a hard disk). A verification after such a copy will report a difference, which is expected. For a failing disk, prefer [`ddrescue`](https://www.gnu.org/software/ddrescue/), which retries and narrows down the bad areas.
+
+When the disk size is not a multiple of `bs`, ddeck copies the full blocks first, then the end of the disk sector by sector, so that the zero padding never writes past the end of a destination of the same size.
+
 ## dd options by hardware
 
 | Slowest disk | bs  | Direct read |
@@ -67,7 +94,7 @@ The interface is in English by default. Press `l` (or `F2`) at any time to switc
 | SATA SSD     | 8M  | yes (if both disks are SSD/NVMe) |
 | HDD/USB/SD   | 4M  | no          |
 
-Always set: `iflag=fullblock oflag=direct conv=fsync status=progress`.
+Always set: `iflag=fullblock conv=noerror,sync status=progress`, plus `oflag=direct conv=fsync` when writing to a disk. For an image, `dd` reads the disk and ddeck writes the file (through `zstd` when compressed); for a restore, `dd` reads the file (through `zstd -dc` when compressed).
 
 ## Installation
 
@@ -77,7 +104,9 @@ Requires Go ≥ 1.22. From Windows, macOS or Linux:
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags=-s -o ddeck .
 ```
 
-This produces a static binary with no dependencies. The target machine only needs `lsblk` and `dd`.
+This produces a static binary with no dependencies. The target machine only needs `lsblk` and `dd`. Optional: `zstd` (compressed images), `systemd-inhibit` (sleep blocking), `notify-send` (notifications).
+
+Ready-made binaries are on the [Releases](https://github.com/sylar6725/ddeck/releases) page.
 
 ```
 sudo ./ddeck
@@ -91,11 +120,14 @@ sudo ./ddeck
 | Enter   | select |
 | Esc     | previous step |
 | Tab     | move focus to the Copies panel and back |
-| x       | cancel the selected copy (Copies panel) |
+| v       | confirmation: verify after the copy · Copies panel: verify (or queue the verification of a running copy) |
+| x       | cancel the selected copy or verification (Copies panel) |
 | d       | remove a finished copy from the list |
 | r       | rescan disks |
 | l / F2  | switch language English ⇄ French (`F2` also works while typing `YES`) |
 | q       | quit (asks first if copies are running) |
+
+In the file browser: Enter or → opens a folder, picks a file or mounts a partition, ← or Backspace goes to the parent folder, `u` unmounts a partition ddeck mounted, Esc goes back.
 
 ## Safe testing with loop devices
 
@@ -103,7 +135,7 @@ sudo ./ddeck
 truncate -s 512M src.img dst.img
 sudo losetup -fP --show src.img     # → /dev/loopX
 sudo losetup -fP --show dst.img     # → /dev/loopY
-sudo parted -s /dev/loopX mklabel gpt mkpart p ext4 1MiB 100%
+printf 'label: gpt\n,,L\n' | sudo sfdisk /dev/loopX
 sudo mkfs.ext4 /dev/loopXp1
 sudo ./ddeck                        # loopX → loopY
 cmp src.img dst.img && echo identical
@@ -119,7 +151,16 @@ cmp src.img dst.img && echo identical
 go vet ./... && go test ./...
 ```
 
+End-to-end tests on real block devices (loop devices, a disk size that is not a multiple of `bs`, bad sectors simulated with `dmsetup`) need root:
+
+```
+go test -tags e2e -c -o dde2e.test ./internal/dd/ && sudo ./dde2e.test -test.v
+```
+
+GitHub Actions runs all of them on every push, and builds the release binary for every `v*` tag.
+
 - [internal/disk/](internal/disk/): detection (`lsblk`) and content inspection
 - [internal/dd/](internal/dd/): option selection and running `dd`
 - [internal/ui/](internal/ui/): Bubble Tea interface
 - [internal/i18n/](internal/i18n/): current language (English/French)
+- [internal/power/](internal/power/): blocks sleep while copies run

@@ -26,8 +26,10 @@ func TestRealDD(t *testing.T) {
 	}
 	s := disk.Disk{Path: src, Type: "loop", Size: int64(len(data))}
 	d := disk.Disk{Path: dst, Type: "loop", Size: int64(len(data))}
-	plan := Optimize(s, d)
-	plan.Args = append(plan.Args[:4], "conv=fsync", "status=progress") // pas de direct I/O sur tmpfs
+	plan := noDirect(Optimize(s, d)) // no direct I/O on tmpfs
+	if len(plan.Tail) == 0 {
+		t.Fatal("18 MiB is not a multiple of 4 MiB: the end must be copied by a second dd")
+	}
 	j := NewJob(1, s, d, plan)
 	msgs := make(chan any, 100)
 	if err := j.Start(func(m any) { msgs <- m }); err != nil {

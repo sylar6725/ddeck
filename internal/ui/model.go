@@ -2,6 +2,7 @@
 package ui
 
 import (
+	"fmt"
 	"strconv"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"ddeck/internal/dd"
 	"ddeck/internal/disk"
 	"ddeck/internal/i18n"
+	"ddeck/internal/power"
 )
 
 // tr returns en or fr depending on the active language.
@@ -25,6 +27,9 @@ const (
 	stConfirm
 	stJobs
 	stQuit
+	stBrowse   // file browser (image backup or restore)
+	stName     // name of the image
+	stCompress // compress the image?
 )
 
 type scanMsg struct {
@@ -49,9 +54,13 @@ type Model struct {
 
 	state, prev    state
 	srcCur, dstCur int
-	src, dst       *disk.Disk
+	src, dst       *disk.Disk // either can be an image file (disk.Disk.IsImage)
 
 	confirm confirmState
+	browse  browseState
+	naming  nameState
+	mounts  map[string]string // folders mounted by ddeck → device
+	parked  map[string]string // folders ddeck unmounted after a copy, remounted to verify it
 
 	jobs   []*dd.Job
 	jobCur int
@@ -59,29 +68,60 @@ type Model struct {
 
 	bar    progress.Model
 	status string
+
+	// System access, replaced in tests.
+	notify    func(body string)
+	listDisks func() ([]disk.Disk, error)
+	hasZstd   func() bool
+	disksOf   func(dir string) []string
+	freeSpace func(dir string) (int64, error)
+	hold      func() bool
+	release   func()
 }
 
 // New creates the model.
 func New(isRoot bool) *Model {
 	return &Model{
-		isRoot:   isRoot,
-		content:  map[string]disk.Content{},
-		scanning: true,
-		nextID:   1,
-		bar:      progress.New(progress.WithDefaultGradient()),
+		isRoot:    isRoot,
+		content:   map[string]disk.Content{},
+		mounts:    map[string]string{},
+		parked:    map[string]string{},
+		scanning:  true,
+		nextID:    1,
+		bar:       progress.New(progress.WithDefaultGradient()),
+		notify:    notifyEnd,
+		listDisks: disk.List,
+		hasZstd:   disk.HasZstd,
+		disksOf:   disk.DisksOf,
+		freeSpace: disk.FreeSpace,
+		hold:      power.Hold,
+		release:   power.Release,
 	}
 }
 
 // SetSender wires the message send function (tea.Program.Send).
 func (m *Model) SetSender(send func(tea.Msg)) { m.send = send }
 
-// Shutdown interrupts running copies and waits for them to end.
+func (m *Model) sendFn() func(any) {
+	return func(msg any) {
+		if m.send != nil {
+			m.send(msg)
+		}
+	}
+}
+
+// Shutdown interrupts running copies, waits for them, lets the machine sleep
+// again and unmounts what ddeck mounted.
 func (m *Model) Shutdown() {
 	for _, j := range m.jobs {
 		j.Cancel()
 	}
 	for _, j := range m.jobs {
 		j.Wait(15 * time.Second)
+	}
+	m.release()
+	for dir := range m.mounts {
+		disk.Unmount(dir)
 	}
 }
 
@@ -124,6 +164,15 @@ func (m *Model) running() int {
 	return n
 }
 
+// updatePower blocks sleep while something runs.
+func (m *Model) updatePower() {
+	if m.running() > 0 {
+		m.hold()
+	} else {
+		m.release()
+	}
+}
+
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
@@ -134,13 +183,18 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.scanErr = msg.err
 		m.disks = msg.disks
 		m.content = msg.content
-		if m.src != nil {
+		if m.src != nil && !m.src.IsImage() {
 			if d := m.findDisk(m.src.Path); d != nil {
 				m.src = d
-			} else {
+			} else if m.state == stSource || m.state == stDest {
 				m.src, m.state = nil, stSource
 				m.status = tr("The source disk disappeared.", "Le disque source a disparu.")
 			}
+		}
+		if m.state == stBrowse {
+			cur := m.browse.cur
+			m.loadDir(m.browse.dir)
+			m.browse.cur = min(cur, max(0, len(m.browse.entries)-1))
 		}
 		m.clampCursors()
 
@@ -155,14 +209,19 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case dd.DoneMsg:
 		if j := m.job(msg.ID); j != nil {
 			j.Finish(msg)
-			switch j.Status {
-			case dd.Done:
-				m.status = sGreen.Render(tr("Copy #", "Copie #") + itoa(j.ID) + tr(" done.", " terminée."))
-			case dd.Failed:
-				m.status = sRed.Render(tr("Copy #", "Copie #") + itoa(j.ID) + tr(" failed.", " en erreur."))
-			case dd.Canceled:
-				m.status = sYellow.Render(tr("Copy #", "Copie #") + itoa(j.ID) + tr(" canceled.", " annulée."))
+			if j.Status == dd.Done && j.Verify {
+				j.StartVerify(m.sendFn())
+				m.status = sCyan.Render(tr("Copy #", "Copie #") + itoa(j.ID) + tr(" done, verifying…", " terminée, vérification…"))
+				return m, m.rescan()
 			}
+			m.endJob(j)
+		}
+		return m, m.rescan()
+
+	case dd.VerifyDoneMsg:
+		if j := m.job(msg.ID); j != nil {
+			j.FinishVerify(msg)
+			m.endJob(j)
 		}
 		return m, m.rescan()
 
@@ -170,6 +229,52 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.handleKey(msg)
 	}
 	return m, nil
+}
+
+// endJob reports the end of a job, then frees what it held.
+func (m *Model) endJob(j *dd.Job) {
+	name := tr("Copy #", "Copie #") + itoa(j.ID)
+	var text string
+	style := sGreen
+	switch {
+	case j.Status == dd.Failed:
+		text, style = name+tr(" failed.", " en erreur."), sRed
+	case j.Status == dd.Canceled:
+		text, style = name+tr(" canceled.", " annulée."), sYellow
+	case j.VerifyState == dd.VerifyOK:
+		text = name + tr(" done and verified.", " terminée et vérifiée.")
+	case j.VerifyState == dd.VerifyMismatch:
+		text, style = name+tr(" done, but the verification found a difference.", " terminée, mais la vérification a trouvé une différence."), sRed
+	case j.VerifyState == dd.VerifyFailed:
+		text, style = name+tr(" done, the verification failed.", " terminée, la vérification a échoué."), sOrange
+	case j.ReadErrors > 0:
+		text, style = name+fmt.Sprintf(tr(" done with %d read errors.", " terminée avec %d erreurs de lecture."), j.ReadErrors), sOrange
+	default:
+		text = name + tr(" done.", " terminée.")
+	}
+	m.status = style.Render(text)
+	m.notify(text + "  " + j.Src.Path + " → " + j.Dst.Path)
+	m.autoUnmount(j)
+	m.updatePower()
+}
+
+// autoUnmount unmounts the folders ddeck mounted for j once no running job uses them.
+func (m *Model) autoUnmount(j *dd.Job) {
+	for dir := range m.mounts {
+		if !usesDir(j.Src.Path, dir) && !usesDir(j.Dst.Path, dir) {
+			continue
+		}
+		inUse := false
+		for _, o := range m.jobs {
+			if o.Running() && (usesDir(o.Src.Path, dir) || usesDir(o.Dst.Path, dir)) {
+				inUse = true
+			}
+		}
+		if !inUse && disk.Unmount(dir) == nil {
+			m.parked[dir] = m.mounts[dir]
+			delete(m.mounts, dir)
+		}
+	}
 }
 
 func (m *Model) findDisk(path string) *disk.Disk {
@@ -211,7 +316,7 @@ func (m *Model) askQuit() (tea.Model, tea.Cmd) {
 func (m *Model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	key := k.String()
 
-	// l switches the language, except while typing YES/OUI (F2 works everywhere).
+	// l switches the language, except while typing (F2 works everywhere).
 	if key == "f2" || ((key == "l" || key == "L") && !m.typing()) {
 		m.toggleLang()
 		return m, nil
@@ -232,8 +337,15 @@ func (m *Model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if key == "ctrl+c" {
 		return m.askQuit()
 	}
-	if m.state == stConfirm {
+	switch m.state {
+	case stConfirm:
 		return m.handleConfirmKey(k)
+	case stBrowse:
+		return m.handleBrowseKey(k)
+	case stName:
+		return m.handleNameKey(k)
+	case stCompress:
+		return m.handleCompressKey(k)
 	}
 
 	switch key {
@@ -264,6 +376,10 @@ func (m *Model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.srcCur++
 		case key == "enter" && m.srcCur < len(entries):
 			e := entries[m.srcCur]
+			if e.image {
+				m.openBrowser(browseRestore)
+				break
+			}
 			if e.reason != "" {
 				m.status = sRed.Render(e.d.Path + " : " + e.reason)
 				break
@@ -283,6 +399,10 @@ func (m *Model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.src, m.state, m.status = nil, stSource, ""
 		case key == "enter" && m.dstCur < len(entries):
 			e := entries[m.dstCur]
+			if e.image {
+				m.openBrowser(browseBackup)
+				break
+			}
 			if e.reason != "" {
 				m.status = sRed.Render(e.d.Path + " : " + e.reason)
 				break
@@ -293,6 +413,10 @@ func (m *Model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 
 	case stJobs:
+		var j *dd.Job
+		if m.jobCur < len(m.jobs) {
+			j = m.jobs[m.jobCur]
+		}
 		switch {
 		case up && m.jobCur > 0:
 			m.jobCur--
@@ -300,35 +424,70 @@ func (m *Model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.jobCur++
 		case key == "esc":
 			m.state = m.prev
-		case key == "x" && m.jobCur < len(m.jobs):
-			if j := m.jobs[m.jobCur]; j.Running() {
-				j.Cancel()
-				m.status = sYellow.Render(tr("Canceling copy #", "Annulation de la copie #") + itoa(j.ID) + "…")
-			}
-		case key == "d" && m.jobCur < len(m.jobs):
-			if !m.jobs[m.jobCur].Running() {
-				m.jobs = append(m.jobs[:m.jobCur], m.jobs[m.jobCur+1:]...)
-				m.clampCursors()
-				if len(m.jobs) == 0 {
-					m.state = m.prev
-				}
+		case key == "x" && j != nil && j.Running():
+			j.Cancel()
+			m.status = sYellow.Render(tr("Canceling copy #", "Annulation de la copie #") + itoa(j.ID) + "…")
+		case key == "v" && j != nil:
+			m.toggleVerify(j)
+		case key == "d" && j != nil && !j.Running():
+			m.jobs = append(m.jobs[:m.jobCur], m.jobs[m.jobCur+1:]...)
+			m.clampCursors()
+			if len(m.jobs) == 0 {
+				m.state = m.prev
 			}
 		}
 	}
 	return m, nil
 }
 
-// typing is true while the confirmation dialog expects YES/OUI to be typed.
+// toggleVerify: on a running copy, switches the verification after it;
+// on a finished copy, verifies it now.
+func (m *Model) toggleVerify(j *dd.Job) {
+	id := tr("copy #", "copie #") + itoa(j.ID)
+	switch {
+	case j.Running() && j.Phase == dd.PhaseCopy:
+		j.Verify = !j.Verify
+		if j.Verify {
+			m.status = sCyan.Render(tr("Verification after ", "Vérification après la ") + id + tr(": on", " : activée"))
+		} else {
+			m.status = sDim.Render(tr("Verification after ", "Vérification après la ") + id + tr(": off", " : désactivée"))
+		}
+	case j.CanVerify():
+		// The image may sit on a partition ddeck unmounted after the copy: remount it.
+		for dir, dev := range m.parked {
+			if usesDir(j.Src.Path, dir) || usesDir(j.Dst.Path, dir) {
+				if _, err := disk.Mount(dev, true); err != nil {
+					m.status = sRed.Render(tr("Cannot mount ", "Impossible de monter ") + dev + " : " + err.Error())
+					return
+				}
+				m.mounts[dir] = dev
+				delete(m.parked, dir)
+			}
+		}
+		j.Verify = true
+		j.StartVerify(m.sendFn())
+		m.updatePower()
+		m.status = sCyan.Render(tr("Verifying ", "Vérification de la ") + id + "…")
+	}
+}
+
+// typing is true while a text field takes the keyboard.
 func (m *Model) typing() bool {
-	return m.state == stConfirm && m.confirm.needOui && !m.confirm.blocked
+	return (m.state == stConfirm && m.confirm.needOui && !m.confirm.blocked) ||
+		(m.state == stName && m.naming.editing)
 }
 
 // toggleLang switches between English and French and refreshes translated state.
 func (m *Model) toggleLang() {
 	l := i18n.Toggle()
 	if m.state == stConfirm && m.src != nil && m.dst != nil {
-		m.confirm.checks = m.buildChecks(m.confirm.srcC, m.confirm.dstC)
+		m.confirm.checks = m.buildChecks(&m.confirm)
 		m.confirm.msg = ""
+	}
+	if m.state == stBrowse {
+		cur := m.browse.cur
+		m.loadDir(m.browse.dir)
+		m.browse.cur = cur
 	}
 	m.status = sCyan.Render(tr("Language: ", "Langue : ") + l.Name())
 }
@@ -336,23 +495,21 @@ func (m *Model) toggleLang() {
 // launch starts the confirmed copy and returns to source selection.
 func (m *Model) launch() tea.Cmd {
 	j := dd.NewJob(m.nextID, *m.src, *m.dst, m.confirm.plan)
+	j.Verify = m.confirm.verify
 	m.nextID++
-	send := func(msg any) {
-		if m.send != nil {
-			m.send(msg)
-		}
-	}
-	if err := j.Start(send); err != nil {
+	if err := j.Start(m.sendFn()); err != nil {
 		j.Fail(err)
 		m.status = sRed.Render(tr("Could not start dd: ", "Impossible de lancer dd : ") + err.Error())
 	} else {
-		m.status = sGreen.Render(tr("Copy #", "Copie #") + itoa(j.ID) + tr(" started: ", " lancée : ") + j.Src.Path + " → " + j.Dst.Path)
+		m.status = sGreen.Render(tr("Copy #", "Copie #") + itoa(j.ID) + tr(" started: ", " lancée : ") +
+			endName(j.Src) + " → " + endName(j.Dst))
 	}
 	m.jobs = append(m.jobs, j)
 	m.jobCur = len(m.jobs) - 1
 	m.src, m.dst = nil, nil
 	m.srcCur, m.dstCur = 0, 0
 	m.state = stSource
+	m.updatePower()
 	return m.rescan()
 }
 
@@ -366,7 +523,8 @@ func (m *Model) View() string {
 	if len(m.jobs) == 0 {
 		topH = avail * 65 / 100
 	}
-	if m.state == stConfirm || m.state == stQuit {
+	switch m.state {
+	case stConfirm, stQuit, stBrowse, stName, stCompress:
 		topH = avail * 65 / 100
 	}
 	if topH < 10 {
@@ -383,6 +541,12 @@ func (m *Model) View() string {
 		top = m.renderConfirm(w, topH)
 	case stQuit:
 		top = m.renderQuit(w, topH)
+	case stBrowse:
+		top = m.renderBrowse(w, topH)
+	case stName:
+		top = m.renderName(w, topH)
+	case stCompress:
+		top = m.renderCompress(w, topH)
 	default:
 		lw := w / 2
 		active := m.state
@@ -414,37 +578,52 @@ func (m *Model) renderHeader(w int) string {
 	if m.scanning {
 		right = sDim.Render(tr("scanning… ", "analyse… ")) + right
 	}
+	if power.Held() {
+		right = sDim.Render(tr("sleep blocked · ", "veille bloquée · ")) + right
+	}
 	right = sKey.Render("["+i18n.Current().Code()+"]") + " " + right
 	return fit([]string{spread(left, right+" ", w)}, w, 1)
 }
 
 func (m *Model) renderHelp(w int) string {
+	lang := tr("Français", "English")
+	esc, back := tr("Esc", "Échap"), tr("back", "retour")
 	var s string
 	switch m.state {
 	case stSource:
 		s = help("↑/↓", tr("move", "naviguer"), tr("Enter", "Entrée"), tr("pick source", "choisir la source"),
-			"Tab", tr("copies", "copies"), "r", tr("rescan", "rafraîchir"), "l", tr("Français", "English"), "q", tr("quit", "quitter"))
+			"Tab", tr("copies", "copies"), "r", tr("rescan", "rafraîchir"), "l", lang, "q", tr("quit", "quitter"))
 	case stDest:
 		s = help("↑/↓", tr("move", "naviguer"), tr("Enter", "Entrée"), tr("pick destination", "choisir la destination"),
-			tr("Esc", "Échap"), tr("back", "retour"), "Tab", tr("copies", "copies"), "r", tr("rescan", "rafraîchir"),
-			"l", tr("Français", "English"), "q", tr("quit", "quitter"))
+			esc, back, "Tab", tr("copies", "copies"), "r", tr("rescan", "rafraîchir"), "l", lang, "q", tr("quit", "quitter"))
 	case stConfirm:
-		if m.confirm.blocked {
-			s = help(tr("Esc", "Échap"), tr("back", "retour"), "l", tr("Français", "English"))
-		} else if m.confirm.needOui {
-			s = help(confirmWord()+tr(" + Enter", " + Entrée"), tr("force the copy", "forcer la copie"),
-				tr("Esc", "Échap"), tr("back", "retour"), "F2", tr("Français", "English"))
-		} else {
-			s = help(tr("Y", "O"), tr("start the copy", "lancer la copie"), tr("N/Esc", "N/Échap"), tr("back", "retour"),
-				"l", tr("Français", "English"))
+		switch {
+		case m.confirm.blocked:
+			s = help(esc, back, "l", lang)
+		case m.confirm.needOui:
+			s = help(confirmWord()+tr(" + Enter", " + Entrée"), tr("go ahead", "continuer"),
+				"v", tr("verify after", "vérifier après"), esc, back, "F2", lang)
+		default:
+			s = help(tr("Y", "O"), tr("start", "lancer"), "v", tr("verify after", "vérifier après"),
+				tr("N/Esc", "N/Échap"), back, "l", lang)
 		}
+	case stBrowse:
+		s = help("↑/↓", tr("move", "naviguer"), tr("Enter/→", "Entrée/→"), tr("open / choose / mount", "ouvrir / choisir / monter"),
+			"←", tr("parent folder", "dossier parent"), "u", tr("unmount", "démonter"), esc, back, "l", lang)
+	case stName:
+		if m.naming.editing {
+			s = help(tr("Enter", "Entrée"), tr("use this name", "utiliser ce nom"), esc, back, "F2", lang)
+		} else {
+			s = help("↑/↓", tr("move", "naviguer"), tr("Enter", "Entrée"), tr("choose", "choisir"), esc, back, "l", lang)
+		}
+	case stCompress:
+		s = help(tr("Y", "O"), tr("compress", "compresser"), "N", tr("do not compress", "ne pas compresser"), esc, back, "l", lang)
 	case stJobs:
-		s = help("↑/↓", tr("select", "sélectionner"), "x", tr("cancel copy", "annuler la copie"),
-			"d", tr("remove from list", "retirer de la liste"), tr("Tab/Esc", "Tab/Échap"), tr("back", "retour"),
-			"l", tr("Français", "English"), "q", tr("quit", "quitter"))
+		s = help("↑/↓", tr("select", "sélectionner"), "x", tr("cancel", "annuler"),
+			"v", tr("verify", "vérifier"), "d", tr("remove from list", "retirer de la liste"),
+			tr("Tab/Esc", "Tab/Échap"), back, "l", lang, "q", tr("quit", "quitter"))
 	case stQuit:
-		s = help(tr("Y", "O"), tr("quit and cancel", "quitter et annuler"), "N", tr("stay", "rester"),
-			"l", tr("Français", "English"))
+		s = help(tr("Y", "O"), tr("quit and cancel", "quitter et annuler"), "N", tr("stay", "rester"), "l", lang)
 	}
 	return fit([]string{s}, w, 1)
 }

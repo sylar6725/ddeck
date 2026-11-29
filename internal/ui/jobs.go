@@ -61,30 +61,16 @@ func (m *Model) renderJob(j *dd.Job, selected bool, w int) []string {
 		gutter = sCursor.Render("▌ ")
 	}
 
-	var status string
-	switch j.Status {
-	case dd.Running:
-		if j.Syncing() {
-			status = sCyan.Render(tr("● Syncing…", "● Synchronisation…"))
-		} else {
-			status = sCyan.Render(tr("● Running", "● En cours"))
-		}
-	case dd.Done:
-		status = sGreen.Render(tr("✔ Done", "✔ Terminée"))
-	case dd.Failed:
-		status = sRed.Render(tr("✖ Error", "✖ Erreur"))
-	case dd.Canceled:
-		status = sYellow.Render(tr("■ Canceled", "■ Annulée"))
-	}
+	status := jobStatus(j)
 
 	idStyle := sBold
 	if selected {
 		idStyle = sCursor
 	}
 	head := idStyle.Render(fmt.Sprintf("#%d", j.ID)) + "  " +
-		sBold.Render(j.Src.Path) + sDim.Render(fmt.Sprintf(" (%s, %s)", j.Src.Label(), humanBytes(j.Src.Size))) +
+		sBold.Render(endName(j.Src)) + sDim.Render(" ("+endDetail(j.Src)+")") +
 		"  →  " +
-		sBold.Render(j.Dst.Path) + sDim.Render(fmt.Sprintf(" (%s, %s)", j.Dst.Label(), humanBytes(j.Dst.Size)))
+		sBold.Render(endName(j.Dst)) + sDim.Render(" ("+endDetail(j.Dst)+")")
 	line1 := gutter + spread(head, status, w-2)
 
 	bar := m.bar
@@ -95,9 +81,12 @@ func (m *Model) renderJob(j *dd.Job, selected bool, w int) []string {
 	line2 := gutter + "  " + bar.ViewAs(j.Percent())
 
 	var line3 string
-	if j.Status == dd.Failed {
+	switch {
+	case j.Status == dd.Failed:
 		line3 = sRed.Render(j.Err)
-	} else {
+	case j.VerifyState == dd.VerifyFailed && !j.Running():
+		line3 = sOrange.Render(tr("Verification: ", "Vérification : ") + j.VerifyErr)
+	default:
 		eta := "—"
 		switch {
 		case j.Status == dd.Done:
@@ -115,7 +104,49 @@ func (m *Model) renderJob(j *dd.Job, selected bool, w int) []string {
 			sDim.Render("ETA"), sBold.Render(eta),
 			sDim.Render(tr("elapsed", "écoulé")), fmtDur(j.Elapsed()),
 			sDim.Render(j.Plan.Desc))
+		if j.Verify && j.Running() && j.Phase == dd.PhaseCopy {
+			line3 += "    " + sCyan.Render(tr("+verify", "+vérif"))
+		}
+		if j.ReadErrors > 0 {
+			line3 += "    " + sOrange.Render(fmt.Sprintf(tr("%d read errors: blocks filled with zeros", "%d erreurs de lecture : blocs remplis de zéros"), j.ReadErrors))
+		}
 	}
 	line3 = gutter + "  " + line3
 	return []string{line1, line2, line3, ""}
+}
+
+// jobStatus is the colored state shown at the right of a job.
+func jobStatus(j *dd.Job) string {
+	switch j.Status {
+	case dd.Running:
+		switch {
+		case j.Verifying():
+			return sCyan.Render(tr("● Verifying…", "● Vérification…"))
+		case j.Syncing():
+			return sCyan.Render(tr("● Syncing…", "● Synchronisation…"))
+		}
+		return sCyan.Render(tr("● Running", "● En cours"))
+	case dd.Failed:
+		return sRed.Render(tr("✖ Error", "✖ Erreur"))
+	case dd.Canceled:
+		return sYellow.Render(tr("■ Canceled", "■ Annulée"))
+	}
+	switch j.VerifyState {
+	case dd.VerifyOK:
+		return sGreen.Render(tr("✔ Verified", "✔ Vérifiée"))
+	case dd.VerifyMismatch:
+		s := tr("✖ Differs at ", "✖ Différence à ") + humanBytes(j.VerifyAt)
+		if j.ReadErrors > 0 {
+			s += tr(" (read errors)", " (erreurs de lecture)")
+		}
+		return sRed.Render(s)
+	case dd.VerifyFailed:
+		return sOrange.Render(tr("⚠ Done, not verified", "⚠ Terminée, non vérifiée"))
+	case dd.VerifyCanceled:
+		return sYellow.Render(tr("✔ Done, verification canceled", "✔ Terminée, vérif. annulée"))
+	}
+	if j.ReadErrors > 0 {
+		return sOrange.Render(fmt.Sprintf(tr("⚠ Done, %d read errors", "⚠ Terminée, %d erreurs de lecture"), j.ReadErrors))
+	}
+	return sGreen.Render(tr("✔ Done", "✔ Terminée"))
 }
