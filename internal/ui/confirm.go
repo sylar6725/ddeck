@@ -122,6 +122,10 @@ func (m *Model) openConfirm() {
 func (m *Model) buildChecks(cs *confirmState) []check {
 	src := m.src
 	checks := []check{{m.isRoot, tr("Root privileges (sudo)", "Droits root (sudo)"), lvBlock}}
+	if name, gnu := m.ddBinary(); !gnu {
+		checks = append(checks, check{false, tr("GNU dd not found ("+name+" is another dd, e.g. uutils): install gnu-coreutils (gnudd) or coreutils-from-gnu",
+			"GNU dd introuvable ("+name+" est un autre dd, par ex. uutils) : installez gnu-coreutils (gnudd) ou coreutils-from-gnu"), lvBlock})
+	}
 
 	srcMount := check{!src.Mounted(), tr("The source is not mounted", "La source n'est pas montée"), lvInfo}
 	if src.Mounted() {

@@ -158,7 +158,7 @@ func interruptible(ctx context.Context, name string, args ...string) *exec.Cmd {
 func (j *Job) Start(send func(any)) error {
 	ctx, cancel := context.WithCancel(context.Background())
 	p := j.Plan
-	ddCmd := interruptible(ctx, "dd", p.Args...)
+	ddCmd := interruptible(ctx, ddName(), p.Args...)
 	ddErr, err := ddCmd.StderrPipe()
 	if err != nil {
 		cancel()
@@ -334,7 +334,7 @@ func (j *Job) isCanceled() bool { return j.canceled.Load() }
 
 // runTail copies the end of the disk (see Plan.Tail); it returns the read errors.
 func runTail(ctx context.Context, args []string) (int, error) {
-	cmd := interruptible(ctx, "dd", args...)
+	cmd := interruptible(ctx, ddName(), args...)
 	out, err := cmd.CombinedOutput()
 	readErrors := 0
 	var msgs []string

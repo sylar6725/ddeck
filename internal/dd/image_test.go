@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -119,8 +118,8 @@ func noDirect(p Plan) Plan { // tmpfs refuses O_DIRECT
 }
 
 func backupData(t *testing.T) (string, []byte) {
-	if _, err := exec.LookPath("dd"); err != nil {
-		t.Skip("dd absent")
+	if _, gnu := Binary(); !gnu {
+		t.Skip("GNU dd absent")
 	}
 	dir := t.TempDir()
 	data := bytes.Repeat([]byte("ddeck image "), 1<<19) // 6 MiB

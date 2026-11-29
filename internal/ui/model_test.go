@@ -26,6 +26,7 @@ func testModel() *Model {
 	// No system access in tests.
 	m.listDisks = func() ([]disk.Disk, error) { return disks, nil }
 	m.notify = func(string) {}
+	m.ddBinary = func() (string, bool) { return "dd", true }
 	m.hasZstd = func() bool { return true }
 	m.disksOf = func(string) []string { return nil }
 	m.freeSpace = func(string) (int64, error) { return 1e15, nil }

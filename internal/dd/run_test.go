@@ -12,8 +12,8 @@ import (
 
 // TestRealDD copie un fichier avec le vrai dd (fichiers ordinaires, pas de disques).
 func TestRealDD(t *testing.T) {
-	if _, err := os.Stat("/bin/dd"); err != nil {
-		t.Skip("dd absent")
+	if _, gnu := Binary(); !gnu {
+		t.Skip("GNU dd absent")
 	}
 	dir := t.TempDir()
 	src, dst := filepath.Join(dir, "src.img"), filepath.Join(dir, "dst.img")

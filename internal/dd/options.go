@@ -152,7 +152,8 @@ func zstdCompressArgs(size int64) []string {
 
 // Command returns the readable command line (pipes included).
 func (p Plan) Command() string {
-	dd := "dd " + strings.Join(p.Args, " ")
+	bin := ddName()
+	dd := bin + " " + strings.Join(p.Args, " ")
 	switch {
 	case p.Mode == Backup && p.Compressed:
 		return dd + " | zstd " + strings.Join(zstdCompressArgs(p.Size), " ") + " > " + p.Image
@@ -161,7 +162,7 @@ func (p Plan) Command() string {
 	case p.Mode == Restore && p.Compressed:
 		return "zstd -dc " + p.Image + " | " + dd
 	case len(p.Tail) > 0:
-		return dd + " && dd " + strings.Join(p.Tail, " ")
+		return dd + " && " + bin + " " + strings.Join(p.Tail, " ")
 	}
 	return dd
 }

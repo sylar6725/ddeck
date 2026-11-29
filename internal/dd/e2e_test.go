@@ -109,7 +109,7 @@ func TestE2EBadSectors(t *testing.T) {
 	}
 	t.Cleanup(func() { exec.Command("dmsetup", "remove", name).Run() })
 	settle()
-	probe, _ := exec.Command("dd", "if=/dev/mapper/"+name, "of=/dev/null", "bs=1M", "skip=8", "count=1").CombinedOutput()
+	probe, _ := exec.Command(ddName(), "if=/dev/mapper/"+name, "of=/dev/null", "bs=1M", "skip=8", "count=1").CombinedOutput()
 	t.Logf("direct dd on the bad area: %s", strings.TrimSpace(string(probe)))
 
 	src := blockDisk("/dev/mapper/"+name, sectors*512)

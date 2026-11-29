@@ -213,3 +213,17 @@ func TestRestoreTooSmallRefused(t *testing.T) {
 		t.Error("restore: no image entry in the destination list")
 	}
 }
+
+func TestUutilsDDBlocks(t *testing.T) {
+	m := testModel()
+	m.ddBinary = func() (string, bool) { return "dd", false }
+	src, dst := m.disks[0], m.disks[1]
+	m.src, m.dst, m.state = &src, &dst, stDest
+	m.openConfirm()
+	if m.state != stConfirm || !m.confirm.blocked {
+		t.Fatal("without GNU dd the copy must be blocked")
+	}
+	if v := checkSize(t, m, "uutils"); !strings.Contains(v, "GNU dd not found") {
+		t.Error("missing explanation")
+	}
+}

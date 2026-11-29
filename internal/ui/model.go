@@ -71,6 +71,7 @@ type Model struct {
 
 	// System access, replaced in tests.
 	notify    func(body string)
+	ddBinary  func() (string, bool)
 	listDisks func() ([]disk.Disk, error)
 	hasZstd   func() bool
 	disksOf   func(dir string) []string
@@ -90,6 +91,7 @@ func New(isRoot bool) *Model {
 		nextID:    1,
 		bar:       progress.New(progress.WithDefaultGradient()),
 		notify:    notifyEnd,
+		ddBinary:  dd.Binary,
 		listDisks: disk.List,
 		hasZstd:   disk.HasZstd,
 		disksOf:   disk.DisksOf,

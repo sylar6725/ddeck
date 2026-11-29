@@ -17,11 +17,15 @@ func main() {
 		fmt.Fprintln(os.Stderr, "ddeck only runs on Linux.")
 		os.Exit(1)
 	}
-	for _, bin := range []string{"lsblk", "dd"} {
-		if _, err := exec.LookPath(bin); err != nil {
-			fmt.Fprintf(os.Stderr, "command not found: %s\n", bin)
-			os.Exit(1)
-		}
+	if _, err := exec.LookPath("lsblk"); err != nil {
+		fmt.Fprintln(os.Stderr, "command not found: lsblk")
+		os.Exit(1)
+	}
+	_, errDD := exec.LookPath("dd")
+	_, errGNU := exec.LookPath("gnudd") // GNU dd on Ubuntu releases that ship uutils as dd
+	if errDD != nil && errGNU != nil {
+		fmt.Fprintln(os.Stderr, "command not found: dd")
+		os.Exit(1)
 	}
 
 	m := ui.New(os.Geteuid() == 0)
