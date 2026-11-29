@@ -35,8 +35,34 @@ type confirmState struct {
 	msg     string
 }
 
+// pairProblem reports a source/destination pair that must never be copied.
+// The destination list already filters these out; this is only a safety net,
+// so these checks are not shown in the dialog.
+func pairProblem(src, dst *disk.Disk) string {
+	switch {
+	case src.Path == dst.Path:
+		return tr("Source and destination are the same disk.", "La source et la destination sont le même disque.")
+	case dst.Size < src.Size:
+		return tr("The destination is too small (", "La destination est trop petite (") +
+			humanBytes(dst.Size) + " < " + humanBytes(src.Size) + ")."
+	case dst.IsSystem():
+		return tr("The destination is the system disk.", "La destination est le disque système.")
+	}
+	return ""
+}
+
+// refuseDest shows why the destination cannot be used and goes back to its list.
+func (m *Model) refuseDest(msg string) {
+	m.status = sRed.Render(msg)
+	m.dst, m.state = nil, stDest
+}
+
 // openConfirm re-reads the real state of both disks, then prepares the dialog.
 func (m *Model) openConfirm() {
+	if msg := pairProblem(m.src, m.dst); msg != "" {
+		m.refuseDest(msg)
+		return
+	}
 	if disks, err := disk.List(); err == nil {
 		m.disks = disks
 	}
@@ -44,6 +70,12 @@ func (m *Model) openConfirm() {
 	if src == nil || dst == nil {
 		m.status = sRed.Render(tr("Disk not found, rescan (r).", "Disque introuvable, rafraîchissez (r)."))
 		m.src, m.dst, m.state = nil, nil, stSource
+		return
+	}
+	// Sizes are re-read: check again in case a disk changed since the scan.
+	if msg := pairProblem(src, dst); msg != "" {
+		m.src = src
+		m.refuseDest(msg)
 		return
 	}
 	m.src, m.dst = src, dst
@@ -92,10 +124,6 @@ func (m *Model) buildChecks(sc, dc disk.Content) []check {
 
 	return []check{
 		{m.isRoot, tr("Root privileges (sudo)", "Droits root (sudo)"), lvBlock},
-		{src.Path != dst.Path, tr("Source and destination are different", "Source et destination différentes"), lvBlock},
-		{dst.Size >= src.Size, tr("Destination is large enough (", "Taille de la destination suffisante (") +
-			humanBytes(dst.Size) + " ≥ " + humanBytes(src.Size) + ")", lvBlock},
-		{!dst.IsSystem(), tr("The destination is not the system disk", "La destination n'est pas le disque système"), lvBlock},
 		{!dst.Mounted(), mountLabel, lvBlock},
 		{sc.HasData(), srcLabel, lvWarn},
 		{dc.Empty(), dstLabel, lvWarn},

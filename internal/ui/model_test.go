@@ -109,3 +109,34 @@ func TestLanguageToggle(t *testing.T) {
 		t.Error("F2 should switch back to English")
 	}
 }
+
+func TestSameDiskRefused(t *testing.T) {
+	m := testModel()
+	src := m.disks[0]
+	m.src, m.dst, m.state = &src, &src, stDest
+	m.openConfirm()
+	if m.state != stDest || m.dst != nil {
+		t.Fatal("the same disk as source and destination must be refused")
+	}
+}
+
+func TestTooSmallRefused(t *testing.T) {
+	m := testModel()
+	src, small := m.disks[0], m.disks[2] // 500 GB → 8 GB
+	m.src, m.dst, m.state = &src, &small, stDest
+	m.openConfirm()
+	if m.state != stDest || m.dst != nil || !strings.Contains(m.status, "too small") {
+		t.Fatal("a destination smaller than the source must be refused")
+	}
+}
+
+func TestSystemDiskRefused(t *testing.T) {
+	m := testModel()
+	src := m.disks[1]
+	sys := disk.Disk{Name: "sda", Path: "/dev/sda", Type: "disk", Size: 1e12, Mountpoints: []string{"/"}}
+	m.src, m.dst, m.state = &src, &sys, stDest
+	m.openConfirm()
+	if m.state != stDest || m.dst != nil || !strings.Contains(m.status, "system disk") {
+		t.Fatal("the system disk must be refused as destination")
+	}
+}
