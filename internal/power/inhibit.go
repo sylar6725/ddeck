@@ -43,10 +43,3 @@ func Release() {
 		held = nil
 	}
 }
-
-// Held tells whether sleep is currently blocked.
-func Held() bool {
-	mu.Lock()
-	defer mu.Unlock()
-	return held != nil
-}

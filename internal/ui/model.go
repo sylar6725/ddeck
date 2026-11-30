@@ -69,6 +69,12 @@ type Model struct {
 	jobCur int
 	nextID int
 
+	// Power off once every copy is done: p arms it, the end of the last copy
+	// starts a countdown, and main powers off after ddeck has quit.
+	poweroff   bool
+	poweroffAt time.Time // countdown end, zero when no countdown runs
+	powerNow   bool      // the countdown ended: power off after quitting
+
 	bar    progress.Model
 	status string
 
@@ -108,6 +114,47 @@ func New(isRoot bool) *Model {
 		hasFormatTools: disk.HasFormatTools,
 		prepareDisk:    prepareDisk,
 	}
+}
+
+// poweroffDelay leaves time to cancel before the machine powers off.
+const poweroffDelay = 60 * time.Second
+
+// PowerOffRequested tells main to power the machine off after Shutdown.
+func (m *Model) PowerOffRequested() bool { return m.powerNow }
+
+// togglePoweroff arms or disarms "power off when every copy is done".
+func (m *Model) togglePoweroff() {
+	if !m.poweroff && !m.isRoot {
+		m.status = sRed.Render(tr("Powering off needs root (sudo).", "Éteindre l'ordinateur nécessite root (sudo)."))
+		return
+	}
+	m.poweroff, m.poweroffAt = !m.poweroff, time.Time{}
+	switch {
+	case !m.poweroff:
+		m.status = sGreen.Render(tr("The computer will stay on.", "L'ordinateur restera allumé."))
+	case m.running() == 0:
+		m.status = sOrange.Render(tr("The computer will power off when the next copies are done.",
+			"L'ordinateur s'éteindra quand les prochaines copies seront terminées."))
+	default:
+		m.status = sOrange.Render(tr("The computer will power off when every copy is done.",
+			"L'ordinateur s'éteindra quand toutes les copies seront terminées."))
+	}
+}
+
+// poweroffTick runs the countdown started when the last copy ended.
+func (m *Model) poweroffTick(now time.Time) tea.Cmd {
+	if !m.poweroff || m.poweroffAt.IsZero() {
+		return nil
+	}
+	if m.running() > 0 { // a verification started meanwhile: wait for it
+		m.poweroffAt = time.Time{}
+		return nil
+	}
+	if now.Before(m.poweroffAt) {
+		return nil
+	}
+	m.powerNow = true
+	return tea.Quit
 }
 
 // SetSender wires the message send function (tea.Program.Send).
@@ -216,6 +263,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.clampCursors()
 
 	case tickMsg:
+		if cmd := m.poweroffTick(time.Time(msg)); cmd != nil {
+			return m, cmd
+		}
 		return m, tick()
 
 	case dd.ProgressMsg:
@@ -276,6 +326,12 @@ func (m *Model) endJob(j *dd.Job) {
 	m.notify(text + "  " + j.Src.Path + " → " + j.Dst.Path)
 	m.autoUnmount(j)
 	m.updatePower()
+	if m.poweroff && m.running() == 0 {
+		m.poweroffAt = time.Now().Add(poweroffDelay)
+		m.status = sOrange.Render(tr("Every copy is done.", "Toutes les copies sont terminées."))
+		m.notify(tr("Every copy is done: the computer powers off in 1 minute.",
+			"Toutes les copies sont terminées : l'ordinateur s'éteint dans 1 minute."))
+	}
 }
 
 // autoUnmount unmounts the folders ddeck mounted for j once no running job uses them.
@@ -374,6 +430,9 @@ func (m *Model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "r":
 		m.status, m.asked = tr("Detecting disks…", "Détection des disques…"), true
 		return m, m.rescan()
+	case "p", "P":
+		m.togglePoweroff()
+		return m, nil
 	case "tab":
 		if m.state == stJobs {
 			m.state = m.prev
@@ -597,24 +656,45 @@ func (m *Model) renderHeader(w int) string {
 	if m.scanning {
 		right = sDim.Render(tr("scanning… ", "analyse… ")) + right
 	}
-	if power.Held() {
-		right = sDim.Render(tr("sleep blocked · ", "veille bloquée · ")) + right
+	if s := m.poweroffInfo(); s != "" {
+		right = s + sDim.Render(" · ") + right
 	}
 	right = sKey.Render("["+i18n.Current().Code()+"]") + " " + right
 	return fit([]string{spread(left, right+" ", w)}, w, 1)
 }
 
+// poweroffInfo tells in the header what happens when the copies are done.
+func (m *Model) poweroffInfo() string {
+	switch {
+	case m.poweroff && !m.poweroffAt.IsZero():
+		left := time.Until(m.poweroffAt).Round(time.Second)
+		if left < 0 {
+			left = 0
+		}
+		return sRed.Render(fmt.Sprintf(tr("⏻ powering off in %d s (p: cancel)", "⏻ extinction dans %d s (p : annuler)"), int(left.Seconds())))
+	case m.poweroff:
+		return sOrange.Render(tr("⏻ powers off when done", "⏻ s'éteindra à la fin"))
+	case m.running() > 0:
+		return sDim.Render(tr("⏻ stays on when done", "⏻ restera allumé à la fin"))
+	}
+	return ""
+}
+
 func (m *Model) renderHelp(w int) string {
 	lang := tr("Français", "English")
 	esc, back := tr("Esc", "Échap"), tr("back", "retour")
+	pw := tr("power off when done", "éteindre à la fin")
+	if m.poweroff {
+		pw = tr("stay on", "rester allumé")
+	}
 	var s string
 	switch m.state {
 	case stSource:
 		s = help("↑/↓", tr("move", "naviguer"), tr("Enter", "Entrée"), tr("pick source", "choisir la source"),
-			"Tab", tr("copies", "copies"), "r", tr("rescan", "rafraîchir"), "l", lang, "q", tr("quit", "quitter"))
+			"Tab", tr("copies", "copies"), "r", tr("rescan", "rafraîchir"), "p", pw, "l", lang, "q", tr("quit", "quitter"))
 	case stDest:
 		s = help("↑/↓", tr("move", "naviguer"), tr("Enter", "Entrée"), tr("pick destination", "choisir la destination"),
-			esc, back, "Tab", tr("copies", "copies"), "r", tr("rescan", "rafraîchir"), "l", lang, "q", tr("quit", "quitter"))
+			esc, back, "Tab", tr("copies", "copies"), "r", tr("rescan", "rafraîchir"), "p", pw, "l", lang, "q", tr("quit", "quitter"))
 	case stConfirm:
 		switch {
 		case m.confirm.blocked:
@@ -655,7 +735,7 @@ func (m *Model) renderHelp(w int) string {
 	case stJobs:
 		s = help("↑/↓", tr("select", "sélectionner"), "x", tr("cancel", "annuler"),
 			"v", tr("verify", "vérifier"), "d", tr("remove from list", "retirer de la liste"),
-			tr("Tab/Esc", "Tab/Échap"), back, "l", lang, "q", tr("quit", "quitter"))
+			tr("Tab/Esc", "Tab/Échap"), back, "p", pw, "l", lang, "q", tr("quit", "quitter"))
 	case stQuit:
 		s = help(tr("Y", "O"), tr("quit and cancel", "quitter et annuler"), "N", tr("stay", "rester"), "l", lang)
 	}

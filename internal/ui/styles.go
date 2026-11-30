@@ -66,6 +66,10 @@ func fit(lines []string, w, h int) string {
 
 // spread place left à gauche et right à droite sur w colonnes.
 func spread(left, right string, w int) string {
+	// Shorten left rather than push right off the screen.
+	if room := w - lipgloss.Width(right) - 2; lipgloss.Width(left) > room && room > 0 {
+		left = ansi.Truncate(left, room, "…")
+	}
 	gap := w - lipgloss.Width(left) - lipgloss.Width(right)
 	if gap < 2 {
 		gap = 2
