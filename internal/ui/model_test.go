@@ -3,6 +3,7 @@ package ui
 import (
 	"strings"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -164,5 +165,78 @@ func TestRescanStatusEnds(t *testing.T) {
 	m.Update(scanMsg{disks: m.disks, content: m.content}) // automatic rescan: status kept
 	if m.status != "Copy #1 canceled." {
 		t.Fatalf("automatic rescan changed the status: %q", m.status)
+	}
+}
+
+func TestPoweroffWhenDone(t *testing.T) {
+	m := testModel()
+	key := func(s string) { m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(s)}) }
+
+	// a running copy: the header says the computer stays on
+	j := dd.NewJob(1, m.disks[0], m.disks[1], dd.Optimize(m.disks[0], m.disks[1]))
+	j.Status = dd.Running
+	m.jobs = append(m.jobs, j)
+	if v := checkSize(t, m, "running"); !strings.Contains(v, "stays on when done") {
+		t.Error("the header should say the computer stays on")
+	}
+	if strings.Contains(m.View(), "sleep blocked") {
+		t.Error("sleep blocked should be gone")
+	}
+
+	key("p")
+	if !m.poweroff {
+		t.Fatal("p should arm the power off")
+	}
+	if v := checkSize(t, m, "armed"); !strings.Contains(v, "powers off when done") {
+		t.Error("the header should say the computer powers off")
+	}
+	// ticks do nothing while the copy runs
+	if _, cmd := m.Update(tickMsg(time.Now().Add(time.Hour))); m.powerNow || cmd == nil {
+		t.Error("no power off while a copy runs")
+	}
+
+	// the copy ends: countdown
+	m.Update(dd.DoneMsg{ID: 1})
+	if m.poweroffAt.IsZero() {
+		t.Fatal("the end of the last copy should start the countdown")
+	}
+	if v := checkSize(t, m, "countdown"); !strings.Contains(v, "powering off in") {
+		t.Error("the header should show the countdown")
+	}
+	if m.Update(tickMsg(time.Now())); m.powerNow {
+		t.Error("no power off before the end of the countdown")
+	}
+
+	// p cancels the countdown
+	key("p")
+	if m.poweroff || !m.poweroffAt.IsZero() {
+		t.Error("p should cancel the countdown")
+	}
+	if m.Update(tickMsg(time.Now().Add(time.Hour))); m.powerNow {
+		t.Error("cancelled: no power off")
+	}
+
+	// armed again, a verification started during the countdown postpones it
+	key("p")
+	m.endJob(j)
+	j.Status = dd.Running
+	m.Update(tickMsg(time.Now().Add(time.Hour)))
+	if m.powerNow || !m.poweroffAt.IsZero() {
+		t.Error("a running job should stop the countdown")
+	}
+	j.Status = dd.Done
+	m.endJob(j)
+	_, cmd := m.Update(tickMsg(time.Now().Add(2 * poweroffDelay)))
+	if !m.PowerOffRequested() || cmd == nil {
+		t.Error("the end of the countdown should quit and request the power off")
+	}
+}
+
+func TestPoweroffNeedsRoot(t *testing.T) {
+	m := testModel()
+	m.isRoot = false
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("p")})
+	if m.poweroff || !strings.Contains(m.status, "root") {
+		t.Error("without root, p must refuse")
 	}
 }

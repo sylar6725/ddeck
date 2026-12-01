@@ -21,7 +21,7 @@ L'interface est en anglais par défaut. Appuyez sur `l` (ou `F2`) à tout moment
 - **Copies vérifiées** : à la demande, ddeck relit les deux côtés une fois la copie finie et confirme qu'ils sont identiques, ou montre où ils diffèrent.
 - **Images disque** : sauvegarder un disque dans un fichier `.img` (compressé avec zstd si on veut) et le restaurer plus tard, avec à côté un fichier texte qui décrit le disque d'origine.
 - **Les secteurs défectueux n'arrêtent pas la copie** : les blocs illisibles sont remplis de zéros, comptés et signalés, au lieu que `dd` abandonne en cours de route.
-- **Les longues copies sont protégées** : l'ordinateur ne peut pas se mettre en veille pendant une copie, et un bip et une notification bureau signalent la fin.
+- **Les longues copies sont protégées** : l'ordinateur ne peut pas se mettre en veille pendant une copie, un bip et une notification bureau signalent la fin, et ddeck peut éteindre l'ordinateur une fois toutes les copies terminées (`p`). Lancé avec `--screen`, il continue les copies même si le terminal ou la connexion SSH se ferme.
 - **Annulation propre** : on annule une copie (`x`) sans arrêter les autres. Quitter pendant des copies demande d'abord une confirmation.
 - **Transparent** : la commande `dd` exacte est affichée avant chaque copie. On sait ce qui va tourner, et on peut la réutiliser dans un script.
 - **Facile à déployer** : un seul binaire statique, sans dépendances. La machine cible n'a besoin que de `lsblk` et `dd`, présents sur presque tous les Linux. Sans root, ddeck fonctionne quand même en lecture seule pour examiner les disques.
@@ -36,7 +36,8 @@ L'interface est en anglais par défaut. Appuyez sur `l` (ou `F2`) à tout moment
 - **Options de `dd` adaptées au matériel** : c'est le disque le plus lent qui fixe la taille de bloc (voir le tableau ci-dessous).
 - **Plusieurs copies en même temps** : une fois une copie lancée, on revient au choix de la source. Les disques déjà pris par une copie ne sont plus sélectionnables.
 - **Vérification** : `v` dans l'écran de confirmation pour vérifier après la copie, ou `v` sur une copie du cadre Copies : pendant la copie, la vérification est programmée ; une fois la copie finie, elle est lancée tout de suite. La vérification relit les deux côtés : elle dure à peu près autant que la copie.
-- **Mise en veille bloquée** pendant les copies et les vérifications (via `systemd-inhibit`, s'il est présent). L'en-tête affiche `veille bloquée`.
+- **Mise en veille bloquée** pendant les copies et les vérifications (via `systemd-inhibit`, s'il est présent).
+- **Extinction à la fin** : `p` (en root) et l'ordinateur s'éteint une fois toutes les copies et vérifications terminées. L'en-tête indique ce qui va se passer : `⏻ restera allumé à la fin` ou `⏻ s'éteindra à la fin`. Quand la dernière copie se termine, un compte à rebours d'une minute s'affiche dans l'en-tête ; `p` l'annule, et une vérification lancée entre-temps le repousse. ddeck quitte ensuite, démonte ce qu'il a monté, puis lance `systemctl poweroff`.
 - **Signal de fin** : un bip du terminal et une notification bureau (`notify-send`, affichée dans la session de l'utilisateur qui a lancé `sudo`). Sans bureau, par exemple en SSH, il reste le bip.
 
 ## Déroulement
@@ -111,13 +112,16 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags=-s -o ddeck .
 
 La version affichée à côté du titre est `dev` pour une telle compilation ; ajoutez `-X ddeck/internal/version.Version=v1.1.0` à `-ldflags` pour la fixer (les binaires des Releases l'ont).
 
-On obtient un binaire statique sans dépendances. Il faut juste `lsblk` et GNU `dd` sur la machine cible. Sur les Ubuntu qui fournissent la réécriture en Rust des coreutils (uutils) comme `dd`, ddeck utilise `gnudd` (paquet `gnu-coreutils`) ; sans GNU `dd`, il refuse de copier, car le `dd` uutils a produit une copie fausse en annonçant un succès. En option : `zstd` (images compressées), `systemd-inhibit` (blocage de la veille), `notify-send` (notifications).
+On obtient un binaire statique sans dépendances. Il faut juste `lsblk` et GNU `dd` sur la machine cible. Sur les Ubuntu qui fournissent la réécriture en Rust des coreutils (uutils) comme `dd`, ddeck utilise `gnudd` (paquet `gnu-coreutils`) ; sans GNU `dd`, il refuse de copier, car le `dd` uutils a produit une copie fausse en annonçant un succès. En option : `zstd` (images compressées), `systemd-inhibit` (blocage de la veille), `notify-send` (notifications), `screen` (`--screen`).
 
 Des binaires prêts à l'emploi sont sur la page [Releases](https://github.com/sylar6725/ddeck/releases).
 
 ```
 sudo ./ddeck
+sudo ./ddeck --screen    # dans une session GNU screen nommée « ddeck »
 ```
+
+Avec `--screen`, ddeck tourne dans une session `screen` : les copies continuent si le terminal ou la connexion SSH se ferme. On se détache avec `Ctrl+A` puis `D` ; `sudo ./ddeck --screen` (ou `sudo screen -r ddeck`) y revient. Quitter ddeck ferme la session. `--version` affiche la version.
 
 ## Touches
 
@@ -131,6 +135,7 @@ sudo ./ddeck
 | x       | annuler la copie ou la vérification sélectionnée (cadre Copies) |
 | d       | retirer une copie terminée de la liste |
 | r       | relancer la détection des disques |
+| p       | éteindre l'ordinateur une fois toutes les copies terminées (appuyer à nouveau pour annuler) |
 | l / F2  | changer de langue anglais ⇄ français (`F2` marche aussi pendant la saisie de `OUI`) |
 | q       | quitter (confirmation demandée si des copies tournent) |
 
@@ -171,4 +176,4 @@ GitHub Actions les lance tous à chaque push, et compile le binaire de la Releas
 - [internal/dd/](internal/dd/) : choix des options et exécution de `dd`
 - [internal/ui/](internal/ui/) : interface Bubble Tea
 - [internal/i18n/](internal/i18n/) : langue courante (anglais/français)
-- [internal/power/](internal/power/) : blocage de la mise en veille pendant les copies
+- [internal/power/](internal/power/) : blocage de la mise en veille pendant les copies, extinction à la fin

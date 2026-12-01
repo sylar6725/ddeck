@@ -21,7 +21,7 @@ The interface is in English by default. Press `l` (or `F2`) at any time to switc
 - **Verified copies**: on request, ddeck reads both sides again once the copy is done and confirms they are identical, or shows where they differ.
 - **Disk images**: save a disk to an `.img` file (compressed with zstd if you want) and restore it later, with a text file describing the original disk next to the image.
 - **Bad sectors do not stop the copy**: unreadable blocks are filled with zeros, counted and reported, instead of `dd` giving up halfway.
-- **Long copies are safe**: the computer cannot go to sleep while a copy runs, and you get a beep and a desktop notification when it ends.
+- **Long copies are safe**: the computer cannot go to sleep while a copy runs, you get a beep and a desktop notification when it ends, and ddeck can power the computer off once every copy is done (`p`). Start it with `--screen` and the copies go on even if the terminal or the SSH connection closes.
 - **Clean cancel**: cancel one copy (`x`) without stopping the others. Quitting while copies are running asks first.
 - **Transparent**: the exact `dd` command is shown before every copy. You know what will run and can reuse it in a script.
 - **Easy to deploy**: one static binary with no dependencies. The target machine only needs `lsblk` and `dd`, which nearly every Linux system already has. Without root, ddeck still runs in read-only mode to look at the disks.
@@ -36,7 +36,8 @@ The interface is in English by default. Press `l` (or `F2`) at any time to switc
 - **`dd` options matched to the hardware**: the slower of the two disks sets the block size (see the table below).
 - **Several copies at once**: once a copy starts, you are back at source selection. Disks already used by a running copy cannot be selected.
 - **Verification**: press `v` in the confirmation dialog to verify after the copy, or `v` on a copy in the Copies panel: while it runs, it queues the verification; once it is done, it verifies it right away. Verifying reads both sides again, so it takes about as long as the copy.
-- **Sleep blocked** while copies or verifications run (through `systemd-inhibit`, when available). The header shows `sleep blocked`.
+- **Sleep blocked** while copies or verifications run (through `systemd-inhibit`, when available).
+- **Power off when done**: press `p` (as root) and the computer powers off once every copy and verification is done. The header tells what will happen: `⏻ stays on when done` or `⏻ powers off when done`. When the last copy ends, a one-minute countdown starts in the header; `p` cancels it, and a verification started meanwhile postpones it. ddeck then quits, unmounts what it mounted, and runs `systemctl poweroff`.
 - **End signal**: a terminal beep and a desktop notification (`notify-send`, shown in the session of the user who ran `sudo`). Without a desktop, for example over SSH, only the beep remains.
 
 ## Workflow
@@ -109,13 +110,16 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags=-s -o ddeck .
 
 The version shown next to the title is `dev` for such a build; add `-X ddeck/internal/version.Version=v1.1.0` to `-ldflags` to set it (release binaries have it).
 
-This produces a static binary with no dependencies. The target machine only needs `lsblk` and GNU `dd`. On Ubuntu releases that ship the Rust rewrite of coreutils (uutils) as `dd`, ddeck uses `gnudd` (package `gnu-coreutils`) instead; without GNU `dd`, it refuses to copy, because uutils `dd` produced a wrong copy while reporting success. Optional: `zstd` (compressed images), `systemd-inhibit` (sleep blocking), `notify-send` (notifications).
+This produces a static binary with no dependencies. The target machine only needs `lsblk` and GNU `dd`. On Ubuntu releases that ship the Rust rewrite of coreutils (uutils) as `dd`, ddeck uses `gnudd` (package `gnu-coreutils`) instead; without GNU `dd`, it refuses to copy, because uutils `dd` produced a wrong copy while reporting success. Optional: `zstd` (compressed images), `systemd-inhibit` (sleep blocking), `notify-send` (notifications), `screen` (`--screen`).
 
 Ready-made binaries are on the [Releases](https://github.com/sylar6725/ddeck/releases) page.
 
 ```
 sudo ./ddeck
+sudo ./ddeck --screen    # inside a GNU screen session named "ddeck"
 ```
+
+With `--screen`, ddeck runs in a `screen` session, so the copies go on when the terminal or the SSH connection closes. Detach with `Ctrl+A` then `D`; run `sudo ./ddeck --screen` again (or `sudo screen -r ddeck`) to come back to it. Quitting ddeck closes the session. `--version` prints the version.
 
 ## Keys
 
@@ -129,6 +133,7 @@ sudo ./ddeck
 | x       | cancel the selected copy or verification (Copies panel) |
 | d       | remove a finished copy from the list |
 | r       | rescan disks |
+| p       | power the computer off once every copy is done (press again to cancel) |
 | l / F2  | switch language English ⇄ French (`F2` also works while typing `YES`) |
 | q       | quit (asks first if copies are running) |
 
@@ -169,4 +174,4 @@ GitHub Actions runs all of them on every push, and builds the release binary for
 - [internal/dd/](internal/dd/): option selection and running `dd`
 - [internal/ui/](internal/ui/): Bubble Tea interface
 - [internal/i18n/](internal/i18n/): current language (English/French)
-- [internal/power/](internal/power/): blocks sleep while copies run
+- [internal/power/](internal/power/): blocks sleep while copies run, powers off when done
